@@ -40,6 +40,15 @@ class Settings(BaseSettings):
     handwash_scale: float = 0.6
     # Hands out of view this long end a wash. See WASH_GAP_S in app/handwash.py.
     handwash_gap_s: float = 1.5
+    # A door crossing takes a wash that ended at most this long before it (see app/door_check.py). A rule's
+    # extensions.window_s sets its own.
+    wash_to_door_s: float = 30.0
+    # Every camera's processed frames, overlay included, are kept this long for the replay screen, in segments
+    # this many seconds long and at most this wide. About 1 to 3 MB a minute a camera at 5 fps.
+    recording_enabled: bool = True
+    recording_keep_hours: float = 24.0
+    recording_segment_s: float = 60.0
+    recording_width: int = 960
 
 
 @lru_cache

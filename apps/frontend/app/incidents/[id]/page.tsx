@@ -1,12 +1,13 @@
 "use client";
 
+import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import Shell from "@/components/shell";
 import { DangerButton, ErrorText, GhostButton, PrimaryButton, SeverityTag, Snapshot, StatusPill } from "@/components/ui";
 import { api, getUser, Incident } from "@/lib/api";
 import { emitIncident, useIncidentEvents } from "@/lib/live";
-import { eventLabel, formatWhen, shortId, STATUS_LABELS } from "@/lib/labels";
+import { eventLabel, formatWhen, incidentMoment, shortId, STATUS_LABELS } from "@/lib/labels";
 
 type Feedback = { id: string; decision: string; comment: string; user_name: string; created_at: string };
 
@@ -55,9 +56,10 @@ export default function IncidentDetailPage() {
                 <div className="grid h-full place-items-center font-mono text-xs text-husk-500">No snapshot was stored for this incident.</div>
               )}
             </div>
-            <p className="px-4 py-3 text-xs text-bark-500">
-              {incident.clip_uri ? `Clip: ${incident.clip_uri}` : "Video clips can be added later without changing this record. This incident stores a snapshot."}
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs text-bark-500">
+              <span>The recording around it is kept for 24 hours. Replay it next to another camera, such as the sink camera for a door alert.</span>
+              <Link href={`/replay?a=${incident.camera_id}&at=${encodeURIComponent(incidentMoment(incident))}`} className="link shrink-0 text-[13px]">Replay →</Link>
+            </div>
           </section>
           <section className="panel flex flex-col gap-4 p-5 text-sm">
             <div className="flex flex-wrap items-center gap-2">

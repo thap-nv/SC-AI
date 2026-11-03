@@ -33,3 +33,9 @@ class ObjectStore:
     def download(self, key: str, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.client.fget_object(self.bucket, key, str(path))
+
+    def list_keys(self, prefix: str) -> list[str]:
+        return [item.object_name for item in self.client.list_objects(self.bucket, prefix=prefix, recursive=True)]
+
+    def remove(self, key: str) -> None:
+        self.client.remove_object(self.bucket, key)

@@ -8,6 +8,8 @@ export const EVENT_LABELS: Record<string, string> = {
   MACHINE_DANGER_ZONE_INTRUSION: "Machine danger zone",
   PEDESTRIAN_IN_FORKLIFT_ZONE: "Pedestrian in forklift lane",
   HANDWASH_INCOMPLETE: "Hand wash incomplete",
+  WRONG_DOOR_AFTER_WASH: "Wrong door after washing",
+  ENTERED_AFTER_INCOMPLETE_WASH: "Entered after an incomplete wash",
 };
 
 export const ZONE_LABELS: Record<string, string> = {
@@ -18,6 +20,7 @@ export const ZONE_LABELS: Record<string, string> = {
   PRODUCTION_ZONE: "Production zone",
   PACKING_ZONE: "Packing zone",
   HANDWASH_STATION: "Hand-wash station",
+  DOOR: "Door",
 };
 
 export const STATUS_LABELS: Record<string, string> = {
@@ -39,10 +42,20 @@ export const CONDITION_LABELS: Record<string, string> = {
   SHOES_MISSING: "Safety shoes missing",
   MASK_MISSING: "Mask missing",
   HANDWASH_STEPS_MISSING: "WHO hand-washing steps missing",
+  WRONG_DOOR_AFTER_WASH: "Through another door after washing",
+  DOOR_AFTER_INCOMPLETE_WASH: "Through this door after an incomplete wash",
 };
 
 export function eventLabel(value: string) {
   return EVENT_LABELS[value] || value;
+}
+
+// A door incident starts when the wash ends and ends at the step through the door, which is what it reports.
+const DOOR_EVENTS = new Set(["WRONG_DOOR_AFTER_WASH", "ENTERED_AFTER_INCOMPLETE_WASH"]);
+
+/** The moment an incident is about: the step through the door for a door incident, its start for any other. */
+export function incidentMoment(incident: { event_type: string; started_at: string; ended_at: string | null }) {
+  return DOOR_EVENTS.has(incident.event_type) && incident.ended_at ? incident.ended_at : incident.started_at;
 }
 
 export function formatWhen(value?: string | null) {

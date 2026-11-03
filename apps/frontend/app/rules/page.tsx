@@ -16,7 +16,10 @@ const TEMPLATES = [
   { label: "Machine danger zone", event_type: "MACHINE_DANGER_ZONE_INTRUSION", condition_type: "PERSON_INSIDE", severity: "CRITICAL", min_duration_s: 1 },
   { label: "Forklift lane", event_type: "PEDESTRIAN_IN_FORKLIFT_ZONE", condition_type: "PERSON_INSIDE", severity: "CRITICAL", min_duration_s: 1 },
   { label: "WHO 6-step hand washing", event_type: "HANDWASH_INCOMPLETE", condition_type: "HANDWASH_STEPS_MISSING", severity: "MEDIUM", min_duration_s: 1.5 },
+  { label: "Right door after washing", event_type: "WRONG_DOOR_AFTER_WASH", condition_type: "WRONG_DOOR_AFTER_WASH", severity: "HIGH", min_duration_s: 0.5 },
+  { label: "Full wash before this door", event_type: "ENTERED_AFTER_INCOMPLETE_WASH", condition_type: "DOOR_AFTER_INCOMPLETE_WASH", severity: "HIGH", min_duration_s: 0.5 },
 ];
+const DOOR_CONDITIONS = ["WRONG_DOOR_AFTER_WASH", "DOOR_AFTER_INCOMPLETE_WASH"];
 
 export default function RulesPage() {
   const { toast } = useApp();
@@ -151,12 +154,16 @@ export default function RulesPage() {
                   ? "Opens when a car, truck, bus or motorcycle stays inside the zone. Forklifts are allowed. A vehicle whose type is not known yet does not raise an alert."
                   : condition === "HANDWASH_STEPS_MISSING"
                     ? "Checked once per wash, when the hands leave the sink. Each step must be seen for the minimum time; a step done with each hand needs half of it from each. Steps the model cannot recognise are never reported missing."
-                    : "Only a clear “missing” result raises an alert. Unknown, such as a turned-away face or hidden feet, does not."}
+                    : condition === "WRONG_DOOR_AFTER_WASH"
+                      ? "Pick the door to take after washing. A person goes through a door once their feet stay in a door zone for the minimum duration. They take the wash that ended at a sink camera just before, up to 30 s; going through any other door zone on this camera then raises an alert. Someone who did not wash is not checked."
+                      : condition === "DOOR_AFTER_INCOMPLETE_WASH"
+                        ? "Pick the door that needs a full wash. Going through it, after a wash that missed a WHO step, raises an alert. The wash is the one that ended at a sink camera just before, up to 30 s. Someone who did not wash is not checked."
+                        : "Only a clear “missing” result raises an alert. Unknown, such as a turned-away face or hidden feet, does not."}
             </p>
             {/* What the worker does with cooldown_ms: per person live, per rule on an uploaded video playing over (CameraLoop._quiet_until). */}
             <p className="text-xs leading-normal text-husk-500">
-              {condition === "HANDWASH_STEPS_MISSING"
-                ? "Cooldown: every wrong wash is reported. On an uploaded video playing over, at most one per cooldown, counted from the end of the last one reported."
+              {condition === "HANDWASH_STEPS_MISSING" || DOOR_CONDITIONS.includes(condition)
+                ? `Cooldown: every ${condition === "HANDWASH_STEPS_MISSING" ? "wrong wash" : "person who breaks the rule"} is reported. On an uploaded video playing over, at most one per cooldown, counted from the end of the last one reported.`
                 : "Cooldown: the same person or vehicle is not alerted again for this long after leaving. On an uploaded video playing over, the rule alerts at most once per cooldown."}{" "}
               0 turns the limit off.
             </p>

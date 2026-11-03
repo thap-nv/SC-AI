@@ -4,8 +4,9 @@ import numpy as np
 
 from app.config import Settings
 from app.detectors import DemoHandwashDetector, OnnxHandwashClassifier, OnnxHandwashDetector, zone_square
+from app.door_check import WashLedger
 from app.drawing import annotate, track_tag
-from app.handpose import hand_square, hands_box
+from app.handpose import hand_square, hands_box, pointing, quarter_turns, turn
 from app.handwash import MIN_WASH_S, STEP_NAMES, WASH_GAP_S, Wash, WashTracker, checked_parts, missing_steps, step_of, wash_checks
 from app.runtime import CameraLoop
 from app.scenes import WASH_PERIOD_S, WASH_STEPS, scripted_objects, scripted_wash
@@ -200,6 +201,7 @@ def _classifier(logits: list[float], hands=None) -> OnnxHandwashClassifier:
     classifier.session = _Recording(np.array([logits], dtype=np.float32))
     classifier.crop, classifier.hands = ("hands", hands) if hands else ("zone", None)
     classifier.steps = set(WASH_STEPS)
+    classifier.pointing = {}
     return classifier
 
 
@@ -255,6 +257,52 @@ def test_a_hands_model_sees_the_same_picture_however_the_zone_is_drawn():
         assert np.allclose(found[0][2], [550, 210, 790, 450])
         seen.append(classifier.session.image)
     assert np.allclose(seen[0], seen[1])
+
+
+def _palm(box: list[float], wrist: tuple[float, float], middle: tuple[float, float]) -> np.ndarray:
+    """A palm as HandPose.palms gives it: box, 7 points with the wrist first and the middle finger's base third, score."""
+    points = np.zeros((7, 2))
+    points[0], points[2] = wrist, middle
+    return np.r_[box, points.reshape(-1), 0.9]
+
+
+def test_hands_are_turned_until_the_fingers_point_down_as_in_training():
+    assert quarter_turns(np.array([0.0, 1.0])) == 0  # already down the picture
+    assert quarter_turns(np.array([1.0, 0.2])) == 1  # arms from the left, as at the site's sink: one turn clockwise
+    assert quarter_turns(np.array([0.0, -1.0])) == 2
+    assert quarter_turns(np.array([-1.0, 0.0])) == 3
+    assert quarter_turns(None) == 0
+    # Both hands count; a small second palm is something else, as for hands_box.
+    hands = [_palm([0, 0, 40, 40], (0, 20), (30, 20)), _palm([50, 0, 90, 40], (50, 20), (80, 25)), _palm([0, 0, 10, 10], (0, 0), (0, -9))]
+    assert quarter_turns(pointing(hands)) == 1 and np.isclose(pointing(hands)[0], 1.99, atol=0.01)
+    # Turning does not mirror: the top left corner goes to the top right.
+    image = np.zeros((4, 4), dtype=np.uint8)
+    image[0, 0] = 255
+    assert turn(image, 1)[0, 3] == 255 and turn(image, 4)[0, 0] == 255
+
+
+def test_a_hands_model_sees_the_hands_turned_by_where_the_fingers_pointed_lately():
+    # Fingers pointing right: the left half of the hands square (the arms) is grey, so it lands on top once turned.
+    frame = np.full((720, 1280, 3), 255, dtype=np.uint8)
+    frame[:, :640] = 60
+    zone = {**SINK, "id": "sink", "polygon": [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]}
+
+    class Hands:
+        way = ((610, 330), (650, 330))
+
+        def palms(self, image):
+            return [_palm([600, 300, 660, 360], *self.way)]
+
+    hands = Hands()
+    classifier = _classifier([0, 0, 0, 0, 0, 0, 5, 0], hands=hands)
+    for _ in range(5):
+        classifier.detect(frame, [zone], 0.0, False)
+    seen = classifier.session.image[0, 0]
+    assert seen[20, 112] < 0 < seen[200, 112]
+    # One frame the other way does not flip the hands while the last few seconds say right.
+    hands.way = ((650, 330), (610, 330))
+    classifier.detect(frame, [zone], 0.0, False)
+    assert np.allclose(classifier.session.image[0, 0], seen)
 
 
 def test_a_hands_model_gives_no_hit_when_no_palm_is_found():
@@ -373,6 +421,20 @@ def test_an_uploaded_video_starting_over_ends_the_wash_there():
     assert len(api.opened) == 1 and api.closed[0][0] == "inc-1"
 
 
+def test_a_wash_already_under_way_when_the_video_starts_over_is_neither_reported_nor_left_for_a_door():
+    loop = CameraLoop("cam-wash", Settings(ai_mode="REAL", model_path="/nowhere", handwash_skip_steps=""), threading.Event())
+    api = FakeApi()
+    loop.api, loop.ledger = api, WashLedger()
+    loop.gestures = DemoHandwashDetector()
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    start = 7000.0 * WASH_PERIOD_S + 40.0
+    loop.scene_started_at = start  # the hands are in the sink from the first frame of the play
+    for tick in range(60):
+        loop._handwash(frame, CAMERA, start + tick * 0.2, False)
+    loop._handwash(frame, CAMERA, start + 12.0, False, restarted=True)
+    assert api.opened == [] and loop.ledger.records == []
+
+
 def test_a_video_playing_over_reports_the_same_wash_once_per_cooldown():
     loop = CameraLoop("cam-wash", Settings(ai_mode="REAL", model_path="/nowhere", handwash_skip_steps=""), threading.Event())
     api = FakeApi()
@@ -402,3 +464,24 @@ def test_skipped_steps_are_not_checked():
     tracks = loop._handwash(frame, CAMERA, 7000.0 * WASH_PERIOD_S + 0.5, False)
     assert [check["item"] for check in tracks[0]["checks"]] == ["step2", "step3", "step5", "step6"]
     assert isinstance(loop.gestures, DemoHandwashDetector)
+
+
+def test_hands_staying_in_the_sink_keep_their_number_when_the_door_camera_sees_the_washer_walk_off():
+    """The door camera sees someone else at the tap mid-wash, in its first second too; the hands keep the first number."""
+    from app.door_check import TAPS
+
+    for switch in (5, 25):
+        loop = CameraLoop("cam-wash", Settings(ai_mode="REAL", model_path="/nowhere", handwash_skip_steps=""), threading.Event())
+        loop.api = FakeApi()
+        loop.gestures = DemoHandwashDetector()
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        start = 7000.0 * WASH_PERIOD_S
+        numbers = []
+        try:
+            for tick in range(50):
+                now = start + tick * 0.2
+                TAPS.post("cam-door", "f-1", [("7", "Sink", start)] if tick < switch else [("9", "Sink", now - 0.1)], True, now)
+                numbers += [track["person_id"] for track in loop._handwash(frame, CAMERA, now, False)]
+        finally:
+            TAPS.drop("cam-door")
+        assert numbers and set(numbers) == {"7"}, switch

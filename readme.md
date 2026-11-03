@@ -111,6 +111,28 @@ Camera thứ ba, `CAM-HANDWASH-01` (Handwash Station Camera 01), đặt phía tr
 
 Trên camera, tay đang rửa có thẻ "Wash Ns" và số của từng bước được kiểm tra: xanh là xong, xám là chưa, đỏ là thiếu (chỉ có trên ảnh incident). Có `models/hand_palm.onnx` và `models/hand_pose.onnx` (MediaPipe Hands từ OpenCV Zoo, Apache-2.0) thì mỗi bàn tay được vẽ thành bộ khung 21 khớp màu xanh teal, đầu ngón tay màu vàng cam, kiểu đang quét cử chỉ tay. Khung này chỉ để hiển thị, không dùng để chấm bước. Camera chỉ có luật rửa tay thì không chạy nhận diện người nữa.
 
+Camera thứ tư, `CAM-DOOR-01` (Clean Area Door Camera 01), đặt ở các cửa sau bồn rửa, kiểm tra người vừa rửa tay xong có đi vào đúng cửa không. Hai camera chỉ được nối với nhau bằng thời gian:
+
+- Mỗi lần rửa kết thúc ở bồn (đủ bước hay thiếu) được ghi vào một sổ chung trong worker, kèm các bước thiếu.
+- Vùng loại **Door**: vẽ sàn ngay trong ô cửa. Seed có hai vùng mẫu **Clean area door** và **Other door**, cần vẽ lại trên video. Một người "đi qua cửa" khi chân đứng trong vùng cửa đủ thời gian tối thiểu của luật (0,5 giây). Mỗi người chỉ tính cửa đầu tiên, trừ khi sau đó đứng ở vòi rửa ít nhất 2 giây: cửa kế tiếp lại được tính. Trên video mẫu, người thứ 2 vào bằng Other door, rửa tay rồi mới đi vào Clean area door.
+- Khoảng 3 giây sau (chờ lần rửa vừa xong kịp kết thúc ở bồn), người đó nhận lần rửa cũ nhất chưa ai nhận, cùng nhà máy, kết thúc trước lúc qua cửa và không quá 30 giây (`WASH_TO_DOOR_S`, hoặc `extensions.window_s` của luật).
+- Nếu camera cửa nhìn thấy cả bồn rửa, vẽ thêm trên camera cửa một vùng **Hand-wash station** ở sàn trước bồn, không gắn luật. Khi đó chỉ người đã đứng trong vùng này liền 2 giây mới được nhận lần rửa; người khác đi qua cửa ngay sau một lần rửa không lấy mất lần rửa của người vừa rửa. Trên hai video mẫu, một người không lại gần bồn đi ra cửa sau 1 giây sau khi lần rửa kết thúc và lấy mất lần rửa đó. Người thật sự rửa đi qua cửa 3 giây sau nên không được kiểm tra. Không có vùng này thì ghép theo thời gian như trên.
+- Người rửa hay bị người đứng trước bồn che trên camera cửa. Vì vậy chỉ người còn đứng ở vòi lúc lần rửa kết thúc mới được nhận lần rửa đó; người đã rời vòi khi tay vẫn đang rửa (đi ngang qua, hoặc đứng chắn trước người rửa) không lấy lần rửa. Người bị che một lúc vẫn giữ thời gian đứng ở vòi (camera cửa nhớ người khuất tầm nhìn 10 giây, `HIDDEN_KEEP_S`). Nếu bị che lâu và camera nhận ra người rửa thành một người mới, xuất hiện ngay tại vòi lúc lần rửa đang chạy, thì lần rửa thuộc về người mới đó, không thuộc về người đứng chắn vừa đi ra. Nếu camera cửa mất dấu người rửa trên đường tới cửa (đã rời bồn) rồi nhận ra họ thành một người khác, người đó không được kiểm tra.
+- Tay ở bồn mang số của người rửa trên camera cửa (ví dụ "#7"), và giữ số đó suốt lần rửa:
+  - Tay đã có số thì giữ số đó cho tới khi rời bồn (mất khỏi camera bồn quá 1,5 giây), kể cả khi camera cửa đổi số người đứng ở vòi hoặc thấy người khác bước vào.
+  - Người khác bước tới đứng cạnh thì không lấy mất số.
+  - Người rửa bị che rồi hiện lại ở vòi dưới id mới thì vẫn mang số cũ.
+  - Người đi ngang qua sau lưng người rửa đôi khi bị tracker gán nhầm id của người rửa rồi mang id đó đi, còn người rửa nhận id mới. Khi một id mới xuất hiện đứng ở vòi đúng lúc id đã đứng rửa ở đó (ít nhất 2 giây) bị thấy rời vòi, mà camera bồn rửa vẫn thấy tay ở vòi đó và tay không mang số của người khác, worker đổi lại hai id: người rửa giữ số cũ, người đi ngang nhận số mới. Không có tay trong bồn thì coi như người rửa đã đi thật, người mới bước tới giữ số của mình.
+  - Đôi khi id của người rửa trượt sang người đi ngang rồi mất hẳn, sau đó người rửa mới được nhận lại dưới id mới. Khi đó, nếu tay ở vòi vẫn đang mang số của đúng một người, người đó đứng ở vòi trong vòng 10 giây trước và lúc này không còn ở vòi trên camera cửa, thì id mới được gán lại số đó. Nếu người mang số vẫn đang đứng ở vòi, người mới chỉ là người bước tới cạnh và giữ số của mình.
+  - Tay còn ở bồn thì người rửa chưa đi: người mang số đó mà đi khỏi vòi là người đi ngang đã lấy mất id. Vì vậy cách thứ hai trả số cho id mới ở vòi, dù người rửa được nhận lại sớm hay muộn. Trên video mẫu, người thứ 2 bị người đi ngang lấy id hai lần, lần sau người rửa được nhận lại sau khoảng 1 giây.
+  - Khi không có tay mang số trong bồn để đối chiếu, cách thứ nhất chỉ đổi số nếu id mới xuất hiện ở vòi trong vòng 0,8 giây (`SWAP_S`) sau khi id cũ rời vòi. Trên video mẫu, id trượt sang người đi ngang mất 0,4–0,6 giây.
+  - Camera bồn rửa gửi tay cho camera cửa qua bộ nhớ chung của worker, nên hai camera phải chạy cùng một worker.
+- Bồn có nhiều vòi, nhiều người rửa cùng lúc: trên camera bồn vẽ mỗi vòi một vùng **Hand-wash station** (mỗi vùng gắn luật rửa tay), trên camera cửa vẽ mỗi vòi một vùng sàn trước vòi, đặt tên giống nhau từng cặp (ví dụ "Tap 2" ở cả hai camera, không phân biệt hoa thường). Khi đó người qua cửa nhận lần rửa ở đúng vòi họ đã đứng, lần có thời gian rửa trùng nhiều nhất với lúc họ đứng đó (cho lệch 2 giây). Vì vậy nhiều người rửa xong cùng lúc rồi đi ra theo thứ tự nào cũng giữ đúng kết quả của mình. Camera cửa chỉ có một vùng trước bồn thì không cần trùng tên.
+- Luật **Clean area door after washing** (incident "Wrong door after washing", HIGH), gắn vào cửa đúng: đi qua cửa khác trên camera này thì báo.
+- Luật **Full wash before the clean area** (incident "Entered after an incomplete wash", HIGH), gắn vào cửa cần rửa đủ: đi qua cửa này sau lần rửa thiếu bước thì báo. Ảnh incident ghi cửa, số giây từ lúc rửa xong và các bước thiếu.
+- Không báo: người không rửa mà đi vào, rửa xong mà không qua cửa nào, đi chậm hay đi vòng. Tay xuất hiện dưới 3 giây không tính là một lần rửa, nên tráng tay qua loa rồi vào cũng không báo.
+- Camera bồn rửa và camera cửa phải chạy cùng một worker. Hai video upload chạy lặp riêng, nên chỉ khớp giờ khi được quay cùng lúc và bắt đầu cùng lúc. Không có vùng trước bồn trên camera cửa thì khi nhiều người rửa liền nhau, người qua cửa được ghép theo thứ tự thời gian, không nhận mặt. Chưa có cảnh DEMO cho cửa.
+
 Các mẫu luật vùng nguy hiểm máy và làn forklift vẫn còn trong trang **Rules** cho camera sau này.
 
 Trong **AI Mode: DEMO**, ở khu vực hạn chế có một người đi vào, một ô tô chạy vào rồi ra, và một xe nâng đỗ bên trong (được phép). Trên sàn xưởng, worker tự tạo năm công nhân: một người đủ đồ, ba người mỗi người thiếu một món, và một người đứng yên mà AI không đọc được (để thấy Không xác định không báo). Bốn người đầu lần lượt đi vào rồi ra khỏi vùng. Ở bồn rửa, mỗi 70 giây có một lần rửa đủ 6 bước (không báo), rồi một lần chỉ làm 3 bước đầu (báo thiếu). Demo không cần file model. Banner trên dashboard ghi rõ đang ở DEMO.
@@ -128,7 +150,28 @@ Database đã khởi tạo từ bản cà phê được chuyển một lần khi
 5. Đợi khoảng 20 giây, hoặc bấm Simulate. Incident xuất hiện ở Overview mà không cần tải lại trang.
 6. Mở incident, xem ảnh, bấm Confirm, False positive, hoặc Resolve.
 
-Upload MP4 ở trang camera nếu muốn dùng video thật làm nền. Worker phát lại file đó. RTSP điền vào ô stream URL, dạng `rtsp://user:password@địa-chỉ/stream`. Mật khẩu không được ghi ra log và không trả về nguyên văn trên API.
+Upload MP4 ở trang camera nếu muốn dùng video thật làm nền. Worker phát lại file đó. Các video upload của cùng một nhà máy chạy chung một đồng hồ: clip nào hết trước thì mọi clip của nhà máy cùng chạy lại từ đầu. Ví dụ clip bồn rửa mẫu dài 64,3 giây, clip cửa dài 59,1 giây; trước đây mỗi clip tự lặp riêng nên mỗi vòng lệch thêm 5 giây, và camera cửa so người qua cửa với lần rửa của vòng khác. Camera bị khựng quá 2 giây thì nhảy tới đúng chỗ của đồng hồ chung. RTSP điền vào ô stream URL, dạng `rtsp://user:password@địa-chỉ/stream`. Mật khẩu không được ghi ra log và không trả về nguyên văn trên API.
+
+## Xem lại hai camera (Replay)
+
+Worker ghi lại mọi camera đang chạy đúng như AI thấy, có cả khung vùng, người và các bước rửa tay. Mỗi phút là một đoạn H.264, khoảng 1 đến 3 MB một phút cho mỗi camera ở 5 fps. Các đoạn được lưu trong MinIO ở `recordings/{camera_id}/{giờ khung đầu}_{giờ khung cuối}.mp4` và giữ 24 giờ, sau đó worker của camera đó tự xóa. Các biến môi trường của worker:
+
+- `RECORDING_ENABLED=false`: tắt ghi hình.
+- `RECORDING_KEEP_HOURS`: số giờ giữ bản ghi.
+- `RECORDING_SEGMENT_S`: độ dài mỗi đoạn, tính bằng giây.
+- `RECORDING_WIDTH`: chiều rộng tối đa của hình.
+
+Trang **Replay**:
+
+- Chọn hai camera, giờ bắt đầu (giờ nhà máy) và độ dài khoảng xem (5 phút, 15 phút hoặc 1 giờ).
+- Hai video nằm ngang cạnh nhau, mỗi video chiếm nửa trang. Trên điện thoại thì hai video xếp chồng theo hàng dọc. Thanh điều khiển luôn nằm ở đáy màn hình khi cuộn.
+- Hai video chạy theo cùng một đồng hồ là giờ thật lúc worker xử lý khung hình. Ví dụ người rửa ở bồn và người qua cửa hiện ra đúng cùng thời điểm.
+- Có nút phát, tua 10 giây, tốc độ 0,5× đến 4×, cùng nút lùi hoặc tiến một khoảng xem.
+- Thanh thời gian có hai làn, mỗi camera một làn, dùng chung một thang thời gian. Đường tua màu vàng chạy xuyên qua cả hai làn; kéo hoặc bấm vào bất kỳ chỗ nào trên thanh để tua. Phím mũi tên tua 1 giây, giữ Shift thì tua 10 giây. Phần xanh là có ghi hình. Vạch đỏ là incident của từng camera; bấm vào vạch sẽ nhảy tới 5 giây trước incident. Incident ở cửa ("Wrong door after washing", "Entered after an incomplete wash") có vạch đỏ đặt đúng lúc bước qua cửa, kèm một dải đỏ nhạt kéo ngược về lúc rửa xong.
+- Trang incident có link **Replay →**, mở sẵn camera đó và giờ của incident (với incident ở cửa là lúc bước qua cửa).
+- Trình duyệt nhớ cặp camera vừa so sánh.
+
+Hai camera chạy trên hai worker khác nhau vẫn khớp được nếu đồng hồ hai máy đã đồng bộ (NTP). Camera đang tắt hoặc mất tín hiệu thì không có ghi hình. Video upload chạy lặp lại sẽ được ghi theo giờ chạy thật, giống như một camera.
 
 ## Vùng và camera bị lệch
 

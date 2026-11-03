@@ -24,7 +24,7 @@ def test_health_and_seed_login():
         cameras = api.get("/api/cameras", headers=headers)
         assert cameras.status_code == 200
         codes = {item["code"] for item in cameras.json()}
-        assert codes == {"CAM-WORKSHOP-01", "CAM-RESTRICTED-01", "CAM-HANDWASH-01"}
+        assert codes == {"CAM-WORKSHOP-01", "CAM-RESTRICTED-01", "CAM-HANDWASH-01", "CAM-DOOR-01"}
         rules = api.get("/api/rules", headers=headers).json()
         assert {item["event_type"] for item in rules} == {
             "HELMET_VIOLATION",
@@ -33,6 +33,8 @@ def test_health_and_seed_login():
             "RESTRICTED_AREA_INTRUSION",
             "VEHICLE_IN_RESTRICTED_AREA",
             "HANDWASH_INCOMPLETE",
+            "WRONG_DOOR_AFTER_WASH",
+            "ENTERED_AFTER_INCOMPLETE_WASH",
         }
         assert api.get("/api/incidents", headers=headers).json()["total"] >= 9
 
@@ -132,7 +134,7 @@ def test_worker_token_and_masking():
         assert denied.status_code == 401
         allowed = api.get("/api/internal/cameras", headers={"X-Internal-Token": "test-internal"})
         assert allowed.status_code == 200
-        assert len(allowed.json()) == 3
+        assert len(allowed.json()) == 4
         workshop = next(item for item in allowed.json() if item["code"] == "CAM-WORKSHOP-01")
         lane = next(item for item in allowed.json() if item["code"] == "CAM-RESTRICTED-01")
         assert {rule["condition_type"] for rule in lane["rules"]} == {"PERSON_INSIDE", "VEHICLE_INSIDE"}
@@ -304,3 +306,32 @@ def test_a_new_video_or_stream_unlinks_zones_from_the_old_view(monkeypatch):
         assert next(item for item in zones if item["id"] == zone["id"])["polygon"] == shape, "the zone stays where it was drawn"
         api.delete(f"/api/zones/{zone['id']}", headers=headers)
         api.patch(f"/api/cameras/{camera['id']}", headers=headers, json={"stream_type": "FILE", "stream_url": "", "ai_fps": 25})
+
+
+def test_recordings_list_the_segments_in_a_window_and_serve_them(monkeypatch):
+    from app.routers import catalog
+
+    with client() as api:
+        headers = auth(api, "viewer", "viewer123")
+        camera = next(item for item in api.get("/api/cameras", headers=headers).json() if item["code"] == "CAM-DOOR-01")
+        prefix = f"recordings/{camera['id']}/"
+        objects = {
+            f"{prefix}1767225540000_1767225600000.mp4": b"before",
+            f"{prefix}1767225600000_1767225660000.mp4": b"first",
+            f"{prefix}1767225660500_1767225720000.mp4": b"second",
+            f"{prefix}1767225900000_1767225960000.mp4": b"later",
+            f"{prefix}notes.txt": b"",
+        }
+        monkeypatch.setattr(catalog, "list_keys", lambda prefix: [key for key in objects if key.startswith(prefix)])
+        monkeypatch.setattr(catalog, "get_bytes", lambda key: objects.get(key))
+        url = f"/api/cameras/{camera['id']}/recordings"
+        found = api.get(url, headers=headers, params={"start": "2026-01-01T07:00:01+07:00", "end": "2026-01-01T00:01:30Z"}).json()
+        assert found == [
+            {"name": "1767225600000_1767225660000", "start": "2026-01-01T00:00:00Z", "end": "2026-01-01T00:01:00Z"},
+            {"name": "1767225660500_1767225720000", "start": "2026-01-01T00:01:00.500000Z", "end": "2026-01-01T00:02:00Z"},
+        ]
+        segment = api.get(f"{url}/1767225600000_1767225660000", headers=headers)
+        assert segment.content == b"first" and segment.headers["content-type"] == "video/mp4"
+        assert api.get(f"{url}/1767225000000_1767225060000", headers=headers).status_code == 404
+        assert api.get(f"{url}/..%2Fsecret", headers=headers).status_code in (400, 404)
+        assert api.get(url, params={"start": "2026-01-01T00:00:00Z", "end": "2026-01-01T00:01:00Z"}).status_code == 401

@@ -212,7 +212,10 @@ export default function ZonesPage() {
                 <p className="text-xs text-bark-500">Draw the ground of the restricted area. People count as inside where their feet are, vehicles where their wheels are. Add the no-people and no-vehicles rules on the Rules page.</p>
               ) : null}
               {zoneType === "HANDWASH_STATION" ? (
-                <p className="text-xs text-bark-500">Draw around the sink, seen from a camera above it, where hands are washed. A wash starts when hands show up inside. Add the WHO hand-washing rule on the Rules page.</p>
+                <p className="text-xs text-bark-500">Draw around the sink, seen from a camera above it, where hands are washed. A wash starts when hands show up inside. Add the WHO hand-washing rule on the Rules page. On a door camera that also sees the sink, draw the floor in front of it instead, with no rule: only people who stood there take a wash. With several taps, draw one zone per tap on both cameras and give each pair the same name ("Tap 2" on both), so each person takes the wash at the tap they stood at.</p>
+              ) : null}
+              {zoneType === "DOOR" ? (
+                <p className="text-xs text-bark-500">Draw the floor in the doorway, on a camera at the doors past the sink. A person goes through when their feet stay inside. Draw every door people may take here, then on the Rules page add the right-door and full-wash rules to the door to use after washing.</p>
               ) : null}
               <div className="text-xs text-bark-500">
                 {points.length} points. Click or tap the corners in order around the area. Any number of corners works.

@@ -36,8 +36,9 @@ const LIVE = new Set(["ONLINE", "AI_PROCESSING"]);
 
 // ppe: helmet, clothing, shoes, mask → YES | NO | UNKNOWN
 // vehicle_type for a vehicle: car, truck, bus, motorcycle or forklift.
-// class_name hands is a wash under way at a sink; wash_s is how long the hands have been washing.
-type Track = { track_id: string; class_name: string; confidence: number; ppe?: Record<string, string>; vehicle_type?: string | null; checks?: Check[]; wash_s?: number | null };
+// class_name hands is a wash under way at a sink; wash_s is how long the hands have been washing, person_id the
+// door camera's number for whoever stands at the tap.
+type Track = { track_id: string; class_name: string; confidence: number; ppe?: Record<string, string>; vehicle_type?: string | null; checks?: Check[]; wash_s?: number | null; person_id?: string | null };
 
 type Live = {
   status: string;
@@ -62,7 +63,7 @@ function verdict(track: Track) {
 
 function trackName(track: Track) {
   if (track.class_name === "person") return `Person ${track.track_id}`;
-  if (track.class_name === "hands") return `Hand wash · ${track.wash_s ?? 0}s`;
+  if (track.class_name === "hands") return `${track.person_id ? `#${track.person_id} · ` : ""}Hand wash · ${track.wash_s ?? 0}s`;
   return `${vehicleName(track.vehicle_type)} ${track.track_id}`;
 }
 

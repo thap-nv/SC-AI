@@ -26,7 +26,7 @@ def test_fresh_seed_has_a_workshop_camera_a_restricted_area_camera_and_a_handwas
     seed(db)
     factory = db.query(Factory).one()
     assert (factory.code, factory.name) == ("factory-poc", "Factory POC")
-    assert {camera.code for camera in db.query(Camera)} == {"CAM-WORKSHOP-01", "CAM-RESTRICTED-01", "CAM-HANDWASH-01"}
+    assert {camera.code for camera in db.query(Camera)} == {"CAM-WORKSHOP-01", "CAM-RESTRICTED-01", "CAM-HANDWASH-01", "CAM-DOOR-01"}
     sink = db.query(Zone).join(Camera, Camera.id == Zone.camera_id).filter(Camera.code == "CAM-HANDWASH-01").one()
     assert sink.zone_type == "HANDWASH_STATION"
     assert [(rule.condition_type, rule.zone_id) for rule in db.query(Rule).filter(Rule.camera_id == sink.camera_id)] == [("HANDWASH_STEPS_MISSING", sink.id)]
@@ -41,6 +41,13 @@ def test_fresh_seed_has_a_workshop_camera_a_restricted_area_camera_and_a_handwas
     assert {rule.condition_type for rule in db.query(Rule).filter(Rule.camera_id == restricted.id)} == {"PERSON_INSIDE", "VEHICLE_INSIDE"}
     assert {incident.event_type for incident in db.query(Incident)} == {"HELMET_VIOLATION", "CLOTHING_VIOLATION", "MASK_VIOLATION"}
     assert db.query(AIModel).filter(AIModel.name == "ppe-detector").count() == 1
+    door = db.query(Camera).filter(Camera.code == "CAM-DOOR-01").one()
+    doors = {zone.name: zone for zone in db.query(Zone).filter(Zone.camera_id == door.id)}
+    assert {zone.zone_type for zone in doors.values()} == {"DOOR"} and set(doors) == {"Clean area door", "Other door"}
+    assert {(rule.condition_type, rule.zone_id) for rule in db.query(Rule).filter(Rule.camera_id == door.id)} == {
+        ("WRONG_DOOR_AFTER_WASH", doors["Clean area door"].id),
+        ("DOOR_AFTER_INCOMPLETE_WASH", doors["Clean area door"].id),
+    }
     before = _counts(db)
     seed(db)
     assert _counts(db) == before
@@ -83,7 +90,7 @@ def test_coffee_database_loses_the_seeded_cameras_and_keeps_hand_added_ones():
     seed(db)
     factory = db.query(Factory).one()
     assert (factory.code, factory.name) == ("factory-poc", "Factory POC")
-    assert {camera.code for camera in db.query(Camera)} == {"CAM-DOCK-07", "CAM-WORKSHOP-01", "CAM-RESTRICTED-01", "CAM-HANDWASH-01"}
+    assert {camera.code for camera in db.query(Camera)} == {"CAM-DOCK-07", "CAM-WORKSHOP-01", "CAM-RESTRICTED-01", "CAM-HANDWASH-01", "CAM-DOOR-01"}
     kept = db.query(Camera).filter(Camera.code == "CAM-DOCK-07").one()
     assert {incident.camera_id for incident in db.query(Incident)} == {kept.id}
     assert db.query(IncidentEvidence).count() == 1
@@ -109,7 +116,7 @@ def test_the_move_runs_once_so_a_deleted_workshop_camera_stays_deleted():
     db.delete(workshop)
     db.commit()
     seed(db)
-    assert {camera.code for camera in db.query(Camera)} == {"CAM-DOCK-07", "CAM-RESTRICTED-01", "CAM-HANDWASH-01"}
+    assert {camera.code for camera in db.query(Camera)} == {"CAM-DOCK-07", "CAM-RESTRICTED-01", "CAM-HANDWASH-01", "CAM-DOOR-01"}
     db.close()
 
 
@@ -142,4 +149,28 @@ def test_a_database_seeded_before_the_handwash_camera_gets_it_once():
     db.commit()
     seed(db)
     assert db.query(Camera).filter(Camera.code == "CAM-HANDWASH-01").count() == 0
+    db.close()
+
+
+def test_a_database_seeded_before_the_door_camera_gets_it_once():
+    db = _session()
+    seed(db)
+    camera = db.query(Camera).filter(Camera.code == "CAM-DOOR-01").one()
+    db.query(Rule).filter(Rule.camera_id == camera.id).delete()
+    db.query(Zone).filter(Zone.camera_id == camera.id).delete()
+    db.delete(camera)
+    model = db.query(AIModel).filter(AIModel.name == "wash-door-link").one()
+    db.query(AIModelDeployment).filter(AIModelDeployment.model_id == model.id).delete()
+    db.delete(model)
+    db.commit()
+    seed(db)
+    camera = db.query(Camera).filter(Camera.code == "CAM-DOOR-01").one()
+    assert sorted(rule.event_type for rule in db.query(Rule).filter(Rule.camera_id == camera.id)) == ["ENTERED_AFTER_INCOMPLETE_WASH", "WRONG_DOOR_AFTER_WASH"]
+    assert db.query(AIModelDeployment).count() == db.query(AIModel).count()
+    db.query(Rule).filter(Rule.camera_id == camera.id).delete()
+    db.query(Zone).filter(Zone.camera_id == camera.id).delete()
+    db.delete(camera)
+    db.commit()
+    seed(db)
+    assert db.query(Camera).filter(Camera.code == "CAM-DOOR-01").count() == 0
     db.close()

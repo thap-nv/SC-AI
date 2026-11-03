@@ -25,6 +25,16 @@ HANDWASH_SINK = [[0.30, 0.15], [0.70, 0.15], [0.70, 0.65], [0.30, 0.65]]
 # Checked once per wash. The rule's minimum duration is how long each step must be seen.
 HANDWASH_RULE = ("WHO 6-step hand washing", "HANDWASH_INCOMPLETE", "HANDWASH_STEPS_MISSING", "MEDIUM")
 HANDWASH_MODEL = "handwash-detector"
+DOOR_CAMERA = "CAM-DOOR-01"
+# Placeholder doors side by side at the bottom of the frame. Redraw them on the uploaded video, on the floor in each doorway.
+CLEAN_DOOR = [[0.08, 0.55], [0.44, 0.55], [0.44, 0.95], [0.08, 0.95]]
+OTHER_DOOR = [[0.56, 0.55], [0.92, 0.55], [0.92, 0.95], [0.56, 0.95]]
+# Both on the clean area door: after washing, it is the one to take, and only after a full wash.
+DOOR_RULES = [
+    ("Clean area door after washing", "WRONG_DOOR_AFTER_WASH", "WRONG_DOOR_AFTER_WASH", "HIGH"),
+    ("Full wash before the clean area", "ENTERED_AFTER_INCOMPLETE_WASH", "DOOR_AFTER_INCOMPLETE_WASH", "HIGH"),
+]
+DOOR_MODEL = "wash-door-link"
 # name, event type, condition, severity. Safety shoes are left out: they cannot be told apart on CCTV without a trained model.
 PPE_RULES = [
     ("Helmet required", "HELMET_VIOLATION", "HELMET_MISSING", "HIGH"),
@@ -51,6 +61,14 @@ MODELS = [
         "REAL mode uses handwash_steps.onnx, a classifier of all six steps trained on the site's own clips, "
         "else handwash.onnx, the reference YOLOv8n-seg of Özakar and Gedikli (2025), which checks backs of hands, thumbs and fingertips.",
     ),
+    (
+        DOOR_MODEL,
+        "v0.1",
+        "WASH_DOOR_LINK",
+        "ACTIVE",
+        "Links each wash at a sink to the next person through a door on a door camera, by time. "
+        "Uses the person detector; the sink and door cameras must run on the same worker.",
+    ),
 ]
 
 # The coffee-plant demo this POC started from. Its cameras and models are retired on first start.
@@ -63,6 +81,7 @@ def seed(db: Session) -> None:
     existing = db.query(Factory).filter(Factory.code == FACTORY_CODE).first()
     if existing is not None:
         _add_handwash_once(db, existing)
+        _add_door_once(db, existing)
         return
     legacy = db.query(Factory).filter(Factory.code == LEGACY_FACTORY_CODE).first()
     if legacy is not None:
@@ -83,6 +102,7 @@ def seed(db: Session) -> None:
     camera, zone, rules = _add_workshop_camera(db, factory)
     _add_restricted_camera(db, factory)
     _add_handwash_camera(db, factory)
+    _add_door_camera(db, factory)
     by_event = {rule.event_type: rule for rule in rules}
 
     now = datetime.now(timezone.utc)
@@ -147,6 +167,8 @@ def _leave_coffee_demo(db: Session, factory: Factory) -> None:
         _add_restricted_camera(db, factory)
     if db.query(Camera).filter(Camera.code == HANDWASH_CAMERA).first() is None:
         _add_handwash_camera(db, factory)
+    if db.query(Camera).filter(Camera.code == DOOR_CAMERA).first() is None:
+        _add_door_camera(db, factory)
     db.commit()
 
 
@@ -160,6 +182,16 @@ def _add_handwash_once(db: Session, factory: Factory) -> None:
     _ensure_models(db, factory)
     if db.query(Camera).filter(Camera.code == HANDWASH_CAMERA).first() is None:
         _add_handwash_camera(db, factory)
+    db.commit()
+
+
+def _add_door_once(db: Session, factory: Factory) -> None:
+    """A database seeded before the door camera existed gets it on the next start. The door model row marks it done."""
+    if db.query(AIModel).filter(AIModel.name == DOOR_MODEL).first() is not None:
+        return
+    _ensure_models(db, factory)
+    if db.query(Camera).filter(Camera.code == DOOR_CAMERA).first() is None:
+        _add_door_camera(db, factory)
     db.commit()
 
 
@@ -210,6 +242,23 @@ def _add_handwash_camera(db: Session, factory: Factory) -> Camera:
     db.flush()
     name, event_type, condition, severity = HANDWASH_RULE
     db.add(_rule(factory, camera, zone, name, event_type, condition, 1500, severity))
+    db.flush()
+    return camera
+
+
+def _add_door_camera(db: Session, factory: Factory) -> Camera:
+    """One camera at the doors past the sink. After washing, people must take the clean area door, and only after a full wash.
+
+    Linked to the sink camera by time only: each person through a door takes the wash that ended just before.
+    """
+    camera = Camera(factory_id=factory.id, code=DOOR_CAMERA, name="Clean Area Door Camera 01", area="Clean area entrance", stream_type="FILE", stream_url="", enabled=True, ai_fps=10)
+    db.add(camera)
+    db.flush()
+    clean = Zone(factory_id=factory.id, camera_id=camera.id, name="Clean area door", zone_type="DOOR", polygon=CLEAN_DOOR)
+    other = Zone(factory_id=factory.id, camera_id=camera.id, name="Other door", zone_type="DOOR", polygon=OTHER_DOOR)
+    db.add_all([clean, other])
+    db.flush()
+    db.add_all([_rule(factory, camera, clean, name, event_type, condition, 500, severity) for name, event_type, condition, severity in DOOR_RULES])
     db.flush()
     return camera
 

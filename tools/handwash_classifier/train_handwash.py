@@ -12,8 +12,10 @@ time spans per class. Frames within 0.25 s of a span's edge are left out, and sp
 are trained on only with --unsure.
 
 The model sees what the worker feeds it: the square round the palms that app.handpose.hands_box
-gives, cut by hand_square, 224 px, RGB, ImageNet mean and std. Both come from the worker's own code,
-so a change there changes training too. Frames where the palm detector finds no hands are left out:
+gives, cut by hand_square, turned by quarter turns until the fingers point down the picture, 224 px,
+RGB, ImageNet mean and std. Each clip is turned once, by which way the fingers point over the whole
+clip, so clips from a camera above or beside the sink train the same model. All of it comes from the
+worker's own code, so a change there changes training too. Frames where the palm detector finds no hands are left out:
 the worker does not run the model on them.
 
 Run outside the worker image, from the repo root:
@@ -40,7 +42,7 @@ from torch import nn
 from torchvision import models, transforms
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "apps" / "ai-worker"))
-from app.handpose import HandPose, hand_square, hands_box  # noqa: E402
+from app.handpose import HandPose, hand_square, hands_box, pointing, quarter_turns, turn  # noqa: E402
 
 CLASSES = [
     "none", "other", "palms", "backs_left", "backs_right", "interlaced", "fingers",
@@ -63,6 +65,7 @@ def labelled_frames(label_file: Path, root: Path, pose: HandPose, keep_unsure: b
     capture = cv2.VideoCapture(str(root / spec["video"]))
     fps = capture.get(cv2.CAP_PROP_FPS)
     images, labels, times = [], [], []
+    way = np.zeros(2)
     index = 0
     while True:
         ok, frame = capture.read()
@@ -77,14 +80,18 @@ def labelled_frames(label_file: Path, root: Path, pose: HandPose, keep_unsure: b
             continue
         height, width = frame.shape[:2]
         left, top = int(spec["crop"][0] * width), int(spec["crop"][1] * height)
-        square = hands_box(pose.palms(frame[top : int(spec["crop"][3] * height), left : int(spec["crop"][2] * width)]))
+        palms = pose.palms(frame[top : int(spec["crop"][3] * height), left : int(spec["crop"][2] * width)])
+        square = hands_box(palms)
         if square is None:
             continue
+        way += pointing(palms)
         square = [square[0] + left, square[1] + top, square[2] + left, square[3] + top]
         images.append(cv2.cvtColor(hand_square(frame, square, STORED), cv2.COLOR_BGR2RGB))
         labels.append(CLASSES.index(span[2]))
         times.append(round(t, 2))
-    return images, labels, times
+    quarters = quarter_turns(way)
+    print(f"{label_file.name}: fingers point {np.degrees(np.arctan2(way[1], way[0])):.0f} deg, turned {90 * quarters} deg clockwise")
+    return [turn(image, quarters) for image in images], labels, times
 
 
 class Frames(torch.utils.data.Dataset):

@@ -1,7 +1,7 @@
 import numpy as np
 
 from app import sources
-from app.sources import FrameSource, fit
+from app.sources import FrameSource, LoopClock, fit
 
 
 class _Video:
@@ -78,6 +78,67 @@ def test_after_a_stall_the_video_carries_on_instead_of_racing_ahead(monkeypatch)
     source._frame_due()
     clock[0] = 110.0
     assert int(source._frame_due()[0, 0, 0]) == 1
+
+
+class _Clip(_Video):
+    """A 30 fps clip of a given number of frames."""
+
+    def __init__(self, frames: int):
+        super().__init__()
+        self.frames = frames
+
+    def grab(self):
+        if self.next >= self.frames:
+            return False
+        self.next += 1
+        return True
+
+    def read(self):
+        if self.next >= self.frames:
+            return False, None
+        return super().read()
+
+    def isOpened(self):
+        return True
+
+    def set(self, prop, value):
+        self.next = int(value)
+
+
+def _on_clock(camera_id: str, frames: int, clock: LoopClock) -> FrameSource:
+    source = FrameSource(camera_id)
+    source.capture = _Clip(frames)
+    source.kind, source.key = "file", "videos/clip.mp4"
+    source.clock = clock
+    source.started, source.round = clock.join(camera_id)
+    return source
+
+
+def test_clips_of_one_factory_start_over_together_when_the_shortest_ends(monkeypatch):
+    """A 60-frame door clip and a 90-frame sink clip: the sink clip starts over with the door clip."""
+    now = [100.0]
+    monkeypatch.setattr(sources.time, "monotonic", lambda: now[0])
+    clock = LoopClock()
+    door, sink = _on_clock("door", 60, clock), _on_clock("sink", 90, clock)
+    for step in range(20):
+        now[0] = 100.0 + step * 0.1
+        door._read_file("videos/clip.mp4", None)
+        sink._read_file("videos/clip.mp4", None)
+    now[0] = 102.1  # frame 63: past the door clip's end
+    assert int(door._read_file("videos/clip.mp4", None)[0, 0, 0]) == 0
+    assert int(sink._read_file("videos/clip.mp4", None)[0, 0, 0]) == 0
+    assert door.take_rewound() and sink.take_rewound()
+    now[0] = 102.6
+    assert int(door._read_file("videos/clip.mp4", None)[0, 0, 0]) == int(sink._read_file("videos/clip.mp4", None)[0, 0, 0]) == 15
+
+
+def test_a_clip_on_a_factory_clock_jumps_back_into_step_after_a_stall(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(sources.time, "monotonic", lambda: now[0])
+    source = _on_clock("cam", 90, LoopClock())
+    source._frame_due()
+    now[0] = 102.5
+    assert int(source._frame_due()[0, 0, 0]) == 75
 
 
 def test_a_wide_frame_fills_the_output():

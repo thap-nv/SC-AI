@@ -100,6 +100,9 @@ def scripted_objects(zones: list[dict], now: float, hold_inside: bool) -> list[d
         if zone_type == "HANDWASH_STATION":
             # Seen from above the sink: the hands are scripted by scripted_wash, not as a person.
             continue
+        if zone_type == "DOOR":
+            # No door scene: a walker in each door would take the scripted washes at random.
+            continue
         if zone_type == "PPE_ZONE":
             objects.extend(_ppe_crew(polygon, now, hold_inside, phase=index * 3.0))
             continue

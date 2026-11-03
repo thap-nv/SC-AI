@@ -13,7 +13,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from app.handpose import build_hand_pose, hand_square, hands_box
+from app.handpose import build_hand_pose, hand_square, hands_box, pointing, quarter_turns, turn
 from app.handwash import step_of
 from app.scenes import WASH_STEPS, scripted_objects, scripted_wash
 
@@ -952,6 +952,8 @@ class OnnxHandwashClassifier:
         self.crop = meta.get("crop", "zone")
         # The palm detector, for a model trained on hand crops.
         self.hands = hands
+        # Which way the fingers point at each zone, summed over recent frames, to turn the hands as in training.
+        self.pointing: dict[str, np.ndarray] = {}
 
     def detect(self, frame, zones: list[dict], now: float, hold_inside: bool) -> list[tuple]:
         """(class, chance, box, chance of each step) per zone with hands. The wash credits steps by the last."""
@@ -978,17 +980,28 @@ class OnnxHandwashClassifier:
         box = [min(xs) * width, min(ys) * height, max(xs) * width, max(ys) * height]
         if self.crop == "hands":
             left, top = max(0, int(box[0])), max(0, int(box[1]))
-            square = hands_box(self.hands.palms(frame[top : max(0, int(box[3])), left : max(0, int(box[2]))]))
+            palms = self.hands.palms(frame[top : max(0, int(box[3])), left : max(0, int(box[2]))])
+            square = hands_box(palms)
             if square is None:
                 return None
             square = [square[0] + left, square[1] + top, square[2] + left, square[3] + top]
             image = cv2.resize(hand_square(frame, square, self.STORED), (self.SIZE, self.SIZE), interpolation=cv2.INTER_AREA)
+            image = turn(image, quarter_turns(self._pointing(zone, palms)))
             box = [max(0.0, square[0]), max(0.0, square[1]), min(float(width), square[2]), min(float(height), square[3])]
         else:
             image = zone_square(frame, box, self.SIZE)
         rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
         logits = np.asarray(self.session.run(None, {self.input_name: ((rgb - self.MEAN) / self.STD).transpose(2, 0, 1)[None]})[0]).reshape(-1)
         return _softmax(logits), box
+
+    def _pointing(self, zone: dict, palms: list[np.ndarray]) -> np.ndarray | None:
+        """Which way the fingers point at this zone lately. One frame's palm points wobble, mid step most of all;
+        the camera does not move, so the last few seconds together are steady."""
+        key = str(zone.get("id") or zone.get("polygon"))
+        way = pointing(palms)
+        if way is not None:
+            self.pointing[key] = self.pointing.get(key, np.zeros(2)) * 0.98 + way
+        return self.pointing.get(key)
 
 
 def zone_square(frame: np.ndarray, box: list[float], size: int) -> np.ndarray:

@@ -39,6 +39,13 @@ const ICONS: Record<string, React.ReactNode> = {
       <path d="M12 9.5v4M12 17h.01" />
     </>
   ),
+  replay: (
+    <>
+      <rect x="2.5" y="5" width="8.5" height="10" rx="1.5" />
+      <rect x="13" y="5" width="8.5" height="10" rx="1.5" />
+      <path d="M3 19.5h18M9 19.5V18M15 19.5V21" />
+    </>
+  ),
   evaluation: <path d="M3 20.5h18M6.5 17V11M11.5 17V5.5M16.5 17v-8" />,
 };
 
@@ -47,7 +54,8 @@ const LINKS = [
   { href: "/cameras", label: "Cameras", num: "II", icon: "cameras" },
   { href: "/rules", label: "Rules", num: "III", icon: "rules" },
   { href: "/incidents", label: "Incidents", num: "IV", icon: "incidents" },
-  { href: "/evaluation", label: "Evaluation", num: "V", icon: "evaluation" },
+  { href: "/replay", label: "Replay", num: "V", icon: "replay" },
+  { href: "/evaluation", label: "Evaluation", num: "VI", icon: "evaluation" },
 ];
 
 function initials(name: string) {
@@ -282,7 +290,7 @@ export default function Shell({ title, children, actions, back, subtitle, dense 
         </div>
       </main>
 
-      {/* Phone tab bar: the five sections within thumb reach, with the count of new incidents. */}
+      {/* Phone tab bar: the sections within thumb reach, with the count of new incidents. */}
       <nav aria-label="Sections" className="fixed inset-x-0 bottom-0 z-10 flex border-t border-gold-500/15 bg-ink pb-[env(safe-area-inset-bottom)] md:hidden">
         {LINKS.map((link) => {
           const active = isActive(link.href);

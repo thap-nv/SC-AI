@@ -146,6 +146,41 @@ def hands_box(palms: list[np.ndarray]) -> list[float] | None:
     return [centre[0] - half, centre[1] - half, centre[0] + half, centre[1] + half]
 
 
+def pointing(palms: list[np.ndarray]) -> np.ndarray | None:
+    """Which way the fingers of the palms hands_box takes point, as a sum of unit vectors, or None without palm points.
+
+    From the wrist to the base of the middle finger, the palm detector's points 0 and 2.
+    """
+    if not palms or len(palms[0]) < 18:
+        return None
+    size = max(palms[0][2] - palms[0][0], palms[0][3] - palms[0][1])
+    total = np.zeros(2)
+    for palm in palms[:2]:
+        if max(palm[2] - palm[0], palm[3] - palm[1]) >= size / 2:
+            way = palm[8:10] - palm[4:6]
+            total += way / max(float(np.linalg.norm(way)), 1e-6)
+    return total
+
+
+def quarter_turns(way: np.ndarray | None) -> int:
+    """Clockwise quarter turns that make fingers pointing this way point down the picture, as they did in training.
+
+    The step classifier was trained on a camera that saw the washer from the front, their hands reaching
+    down the picture. A camera above the sink or at its side sees the same hands turned; turning the
+    square round them back is enough for the classifier to read them. Turning does not mirror, so the
+    left hand stays the left hand.
+    """
+    if way is None or not np.any(way):
+        return 0
+    return int(round((90.0 - np.degrees(np.arctan2(way[1], way[0]))) / 90.0)) % 4
+
+
+def turn(image: np.ndarray, quarters: int) -> np.ndarray:
+    """The image turned clockwise by this many quarter turns."""
+    codes = (None, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_180, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    return image if quarters % 4 == 0 else cv2.rotate(image, codes[quarters % 4])
+
+
 def hand_square(frame: np.ndarray, box: list[float], size: int) -> np.ndarray:
     """The square box cut from the frame, grey 127 where it runs off the edge, resized to size."""
     x1, y1 = int(round(box[0])), int(round(box[1]))

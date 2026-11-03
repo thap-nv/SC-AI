@@ -1,4 +1,6 @@
+import re
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
 from sqlalchemy.orm import Session, joinedload
@@ -8,7 +10,8 @@ from app.deps import get_current_user, require
 from app.models import Camera, Factory, Incident, Rule, User, Zone, AIModel
 from app.schemas import CameraIn, CameraOut, CameraUpdate, FactoryOut, ModelOut, RuleIn, RuleOut, RuleUpdate, ZoneIn, ZoneOut, ZoneUpdate
 from app.services import camera_out, delete_camera_data, read_live, rule_out
-from app.storage import get_bytes, put_bytes
+from app.timeutils import ensure_utc
+from app.storage import get_bytes, list_keys, put_bytes
 from app.validators import CONDITION_TYPES, EVENT_TYPES, SEVERITIES, STREAM_TYPES, ZONE_TYPES, validate_polygon
 
 router = APIRouter(prefix="/api", tags=["configuration"])
@@ -167,6 +170,49 @@ def camera_live(camera_id: str, db: Session = Depends(get_db), _: User = Depends
         "tracks": live.get("tracks") or [],
         "zones": live.get("zones") or [],
     }
+
+
+# The worker uploads what each camera saw as recordings/{camera_id}/{first frame ms}_{last frame ms}.mp4.
+SEGMENT_NAME = re.compile(r"^(\d{1,15})_(\d{1,15})$")
+
+
+def _segment_times(name: str) -> tuple[int, int] | None:
+    match = SEGMENT_NAME.match(name)
+    return (int(match.group(1)), int(match.group(2))) if match else None
+
+
+@router.get("/cameras/{camera_id}/recordings")
+def camera_recordings(camera_id: str, start: datetime, end: datetime, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    """The recorded segments that overlap start to end, oldest first."""
+    camera = db.get(Camera, camera_id)
+    if camera is None:
+        raise HTTPException(status_code=404, detail="Camera not found")
+    since, until = ensure_utc(start).timestamp() * 1000, ensure_utc(end).timestamp() * 1000
+    try:
+        keys = list_keys(f"recordings/{camera.id}/")
+    except Exception:
+        raise HTTPException(status_code=503, detail="Recording storage is unavailable")
+    segments = []
+    for key in keys:
+        name = key.rsplit("/", 1)[-1].removesuffix(".mp4")
+        times = _segment_times(name)
+        if times and times[1] >= since and times[0] <= until:
+            segments.append({"name": name, "start": _iso_ms(times[0]), "end": _iso_ms(times[1])})
+    return sorted(segments, key=lambda segment: segment["start"])
+
+
+def _iso_ms(ms: int) -> str:
+    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+@router.get("/cameras/{camera_id}/recordings/{name}")
+def camera_recording(camera_id: str, name: str, _: User = Depends(get_current_user)):
+    if _segment_times(name) is None:
+        raise HTTPException(status_code=400, detail="Unknown recording")
+    data = get_bytes(f"recordings/{camera_id}/{name}.mp4")
+    if data is None:
+        raise HTTPException(status_code=404, detail="Recording not found. It may be older than the keep time.")
+    return Response(content=data, media_type="video/mp4", headers={"Cache-Control": "private, max-age=86400"})
 
 
 def _reference_key(camera_id: str, reference_id: str) -> str:

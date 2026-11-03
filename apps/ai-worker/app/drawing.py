@@ -16,6 +16,7 @@ ZONE_COLORS = {
     "PRODUCTION_ZONE": (160, 110, 20),
     "PACKING_ZONE": (80, 140, 40),
     "HANDWASH_STATION": (190, 150, 30),
+    "DOOR": (150, 60, 150),
 }
 
 CHECK_COLORS = {
@@ -44,9 +45,10 @@ ITEM_NAMES = {"helmet": "helmet", "clothing": "clothing", "shoes": "shoes", "mas
 def track_tag(track: dict) -> list[tuple[str, tuple[int, int, int]]]:
     """One line of segments above a box: the id, then a coloured letter per PPE check, then any zone breach.
     A vehicle shows its type, coloured by whether it may be there. Hands at a sink show how long they have
-    washed, then the number of each checked WHO step."""
+    washed, then the number of each checked WHO step. The washer's number on the door camera comes first."""
     if track.get("class_name") == "hands":
-        segments = [(f"Wash {track.get('wash_s', 0)}s", track_color(track))]
+        segments = [(f"#{track['person_id']}", track_color(track))] if track.get("person_id") else []
+        segments.append((f"Wash {track.get('wash_s', 0)}s", track_color(track)))
         return segments + [(check["item"].removeprefix("step"), CHECK_COLORS.get(check.get("state"), CHECK_COLORS["unknown"])) for check in track.get("checks") or []]
     if track.get("class_name") != "person":
         return [(f"{(track.get('vehicle_type') or 'vehicle').capitalize()} {track['track_id']}", track_color(track))]
