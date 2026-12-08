@@ -111,9 +111,29 @@ Camera thứ ba, `CAM-HANDWASH-01` (Handwash Station Camera 01), đặt phía tr
 
 Trên camera, tay đang rửa có thẻ "Wash Ns" và số của từng bước được kiểm tra: xanh là xong, xám là chưa, đỏ là thiếu (chỉ có trên ảnh incident). Có `models/hand_palm.onnx` và `models/hand_pose.onnx` (MediaPipe Hands từ OpenCV Zoo, Apache-2.0) thì mỗi bàn tay được vẽ thành bộ khung 21 khớp màu xanh teal, đầu ngón tay màu vàng cam, kiểu đang quét cử chỉ tay. Khung này chỉ để hiển thị, không dùng để chấm bước. Camera chỉ có luật rửa tay thì không chạy nhận diện người nữa.
 
+Camera thứ tư, `CAM-GATE-01`, đọc biển số xe ở cổng và đối chiếu với danh sách xe được vào:
+
+- Xe có trong danh sách và còn hạn thì hợp lệ. Xe lạ, hết hạn hoặc bị khóa tạo incident mức HIGH. Biển không đọc rõ, hoặc chỉ lệch một ký tự so với một xe trong danh sách, thì chờ bảo vệ quyết định ở trang **Gate**. Danh sách xe cũng ở trang đó.
+- Cần `models/plate.onnx` và `models/plate_ocr.onnx`. Thiếu thì không đọc được biển, xe nào cũng chờ bảo vệ.
+- Trên clip cổng ghép 3 xe, chạy 3 vòng: xe thứ nhất luôn đọc đúng và hợp lệ, xe thứ hai luôn bị báo lạ, xe thứ ba có biển không đọc được nên chờ bảo vệ. Vòng lặp trong vòng 120 giây không tạo thêm dòng cho xe thứ ba.
+
+Camera thứ năm, `CAM-CANE-01`, nhìn xuống bàn lùa mía và đo tạp chất:
+
+| Luật | Incident | Mức |
+|---|---|---|
+| Roots and soil under the limit | Rễ và đất quá 2% bề mặt | MEDIUM |
+| Leaves and tops under the limit | Lá và ngọn quá 7% bề mặt | MEDIUM |
+| No stones or metal | Thấy đá hoặc kim loại | CRITICAL |
+
+- Tỷ lệ là phần **bề mặt nhìn thấy** trong 5 giây gần nhất, không phải khối lượng. Đá nằm dưới lớp mía thì không thấy được.
+- Ngưỡng 2% và 7% là số tạm cho clip demo, nhà máy phải tự đặt ở trang **Rules**, ô "Limit (%)". Camera đã có trong database giữ ngưỡng cũ.
+- Cần `models/cane.onnx`, train bằng `tools/cane_segmenter`. Thiếu thì không đo gì và trang camera ghi rõ.
+- **Model được train trên chính 3 clip dùng để demo**, đều là clip do AI tạo. Kết quả trên demo không nói lên độ chính xác ở nhà máy thật. Không clip nào có đất rời nên model chưa nhận được đất; lá và ngọn bị tính dư khoảng một phần tư. Số đo ở [models/README.md](models/README.md).
+- Clip demo `sample-data/videos/cane-a.mp4` ghép theo `sample-data/README.md`. Mỗi vòng báo đá và kim loại; hai cảnh báo tỷ lệ báo cách vòng, vì clip dài 29,8 giây mà cooldown là 30 giây. Muốn vòng nào cũng báo thì giảm cooldown của hai luật đó xuống 20 giây.
+
 Các mẫu luật vùng nguy hiểm máy và làn forklift vẫn còn trong trang **Rules** cho camera sau này.
 
-Trong **AI Mode: DEMO**, ở khu vực hạn chế có một người đi vào, một ô tô chạy vào rồi ra, và một xe nâng đỗ bên trong (được phép). Trên sàn xưởng, worker tự tạo năm công nhân: một người đủ đồ, ba người mỗi người thiếu một món, và một người đứng yên mà AI không đọc được (để thấy Không xác định không báo). Bốn người đầu lần lượt đi vào rồi ra khỏi vùng. Ở bồn rửa, mỗi 70 giây có một lần rửa đủ 6 bước (không báo), rồi một lần chỉ làm 3 bước đầu (báo thiếu). Demo không cần file model. Banner trên dashboard ghi rõ đang ở DEMO.
+Trong **AI Mode: DEMO**, ở khu vực hạn chế có một người đi vào, một ô tô chạy vào rồi ra, và một xe nâng đỗ bên trong (được phép). Trên sàn xưởng, worker tự tạo năm công nhân: một người đủ đồ, ba người mỗi người thiếu một món, và một người đứng yên mà AI không đọc được (để thấy Không xác định không báo). Bốn người đầu lần lượt đi vào rồi ra khỏi vùng. Ở bồn rửa, mỗi 70 giây có một lần rửa đủ 6 bước (không báo), rồi một lần chỉ làm 3 bước đầu (báo thiếu). Ở cổng lần lượt có xe tới, và trên bàn lùa mỗi 45 giây có mía sạch, rồi đá và kim loại, rồi nhiều rác. Demo không cần file model. Banner trên dashboard ghi rõ đang ở DEMO.
 
 Nút **Simulate an incident** trên trang camera giữ mọi người đứng trong vùng vài giây để luật chạy ngay.
 
@@ -170,6 +190,8 @@ Video quay demo nên thấy trọn người từ mũ đến chân, người khô
 |---|---|
 | `person.onnx` | YOLOX-Nano chính thức: đầu vào 1x3x416x416 BGR 0..255, đầu ra raw 1x3549x85; class COCO 0 là người. |
 | `forklift.onnx` | Detector xe nâng YOLOv8, export bằng `tools/forklift_yolo/export_forklift_onnx.py`: đầu vào RGB 0..1 (POC dùng 1x3x512x896), đầu ra YOLO `(1, 4 + lớp, anchors)`, tên lớp đọc từ file, chỉ giữ lớp `forklift`. Chỉ chạy trên camera có luật người hoặc xe trong vùng. |
+| `plate.onnx`, `plate_ocr.onnx` | Tìm và đọc biển số ở camera cổng. Nguồn và giấy phép ở [models/README.md](models/README.md). |
+| `cane.onnx` | Phân loại từng điểm ảnh trên bàn lùa mía: đầu vào 1x3x384x640 RGB, đầu ra một logit cho mỗi lớp và điểm ảnh, tên 8 lớp đọc từ file. Train bằng `tools/cane_segmenter/train_cane.py`. |
 | `face.onnx` | YuNet 2023mar của OpenCV Zoo, MIT. Tìm mặt trong vùng đầu của từng người để kiểm tra khẩu trang và mũ. |
 | `mask.onnx` | MobileNetV3-Small phân loại khuôn mặt: đeo sai cách, đeo đúng, không đeo. Train bằng `tools/mask_classifier/train_mask.py`; nguồn dữ liệu và giấy phép ở [models/README.md](models/README.md). |
 | `ppe.onnx` | Detector đồ bảo hộ, chạy trên ảnh cắt của từng người. Tám lớp: 0 helmet, 1 no_helmet, 2 clothing, 3 no_clothing, 4 shoes, 5 no_shoes, 6 mask, 7 no_mask. Chấp nhận tensor Nx6 hoặc đầu YOLO `(1, 12, anchors)`. Mỗi món lấy box mạnh nhất nằm đúng phần cơ thể: mũ ở đầu, khẩu trang ở mặt, áo ở thân, giày ở chân. Cách train và export ở [models/README.md](models/README.md) và `tools/ppe_yolo`. |

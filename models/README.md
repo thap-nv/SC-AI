@@ -242,3 +242,40 @@ Flat on, the four demo plates read right in both forms, but for `60C-678.90` on 
 Invoke-WebRequest -Uri https://github.com/ankandrew/open-image-models/releases/download/assets/yolo-v9-t-512-license-plates-end2end.onnx -OutFile models/plate.onnx
 Invoke-WebRequest -Uri https://github.com/ankandrew/cnn-ocr-lp/releases/download/arg-plates/cct_s_v2_global.onnx -OutFile models/plate_ocr.onnx
 ```
+
+## Feeder-table segmenter
+
+`cane.onnx` is needed in REAL mode on a camera with a feeder-table rule, and is loaded only by such a camera. Without it nothing is measured and the camera page says so.
+
+- Built by `tools/cane_segmenter/train_cane.py`: LR-ASPP on MobileNetV3-Large from torchvision (BSD-3), started from torchvision's COCO weights and fine-tuned on the three generated 10 s feeder-table clips in `sample-data/videos`: clean cane, a stone and metal, and trash (leaves, tops, roots).
+- Classes, stored in the file's metadata: `belt` (the bare table), `cane`, `leaf`, `top`, `root`, `soil`, `stone`, `metal`.
+- Input 1x3x384x640 RGB: the zone's bounding box, letterboxed, ImageNet mean and std. Output: one logit per class and pixel.
+- Labels: outlines in `tools/cane_segmenter/labels/*.json`, carried from frame to frame by `cane_labels.py`, which also writes sheets to look them over. They were drawn and checked by the developer of the tool; the owner has not reviewed them. The moments when the generated picture changes shape are left out.
+- SHA256 of the file built for this POC: `ddfbc8f2e7d773dac3d213af4871559c69c0c02321473e2a88462fb52e465837` (training is not bit-for-bit repeatable). Half of what the class weights add to the rare classes is taken off in the file; for this one that was done after training, and the script now does it on export.
+
+**The clips it was trained on are the clips of the demo.** There is no clip it has not seen, so the figures below say how well it fits this footage and nothing about another table, camera, light or kind of cane. A real mill needs its own labelled footage, with some clips kept out of training and scored with `--test`.
+
+Frames between the ones trained on, through the worker's own code:
+
+| Class | belt | cane | leaf | top | root | soil | stone | metal |
+|---|---|---|---|---|---|---|---|---|
+| IoU | 0.65 | 0.88 | 0.47 | 0.78 | 0.89 | not in the clips | 0.90 | 0.72 |
+
+| Clip | Roots and soil, model (labels) | Leaves and tops, model (labels) |
+|---|---|---|
+| Clean cane | 0.0% (0.0%) | 0.0% (0.0%) |
+| Stone and metal | 0.0% (0.0%) | 0.0% (0.0%) |
+| Trash | 3.4% (3.3%) | 11.2% (8.9%) |
+
+- **Soil is never reported.** No clip has loose soil, so the model has not learned it. "Roots and soil" is roots only for now.
+- Leaves and tops come out about a quarter too high: thin dry leaves are drawn wider than they are.
+
+Through the camera loop on the joined clip `cane-a.mp4`, four plays, limits 2% and 7%: nothing in the clean part, one alert for the stone and one for metal in every play, and both shares over their limits in the trash part, with no stone or metal reported there. The shares alert in every second play only, because the clip is 29.8 s long and their cooldown 30 s. The highest shares were 3.8% and 13.9%, so limits of 5% and 15% never alerted. A step of the loop takes about 48 ms on 2 threads.
+
+Retrain from the repo root, outside the worker image; about half an hour on a 22-thread CPU:
+
+```text
+pip install torch==2.4.1 torchvision==0.19.1 --index-url https://download.pytorch.org/whl/cpu
+pip install onnx==1.16.2 onnxruntime==1.20.1 opencv-python-headless==4.10.0.84 shapely==2.1.2 "numpy<2"
+python tools/cane_segmenter/train_cane.py --train tools/cane_segmenter/labels/*.json --out models/cane.onnx
+```

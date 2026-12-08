@@ -249,7 +249,7 @@ git pull
 docker compose up -d --build
 ```
 
-Bản cập nhật có model mới thì chép thêm các file `.onnx` như bước 3 trước khi `docker compose up`. Luật đã có trong database không đổi theo dữ liệu khởi tạo mới; sửa thời gian (Min duration, Cooldown) ở trang **Rules**.
+Bản cập nhật có model mới thì chép thêm các file `.onnx` như bước 3 trước khi `docker compose up`. Camera cổng cần `plate.onnx` và `plate_ocr.onnx`, camera bàn lùa mía cần `cane.onnx`. Luật đã có trong database không đổi theo dữ liệu khởi tạo mới; sửa thời gian (Min duration, Cooldown) và ngưỡng (Limit) ở trang **Rules**.
 
 Xem log:
 

@@ -59,4 +59,4 @@ ffmpeg -i gate.mp4 -vf "select='between(n,236,243)+between(n,476,483)',scale=480
 - Colour: if one clip is lighter or tinted, compare the averages with `ffmpeg -i clip.mp4 -vf signalstats,metadata=print:key=lavfi.signalstats.YAVG -f null -` (then `UAVG` and `VAVG`) and correct that clip before joining, for example with `eq=brightness=0.02` after its `$N`.
 - What cannot be put right this way has to be generated again.
 
-Then upload the joined file on the camera's page and redraw the zone on it.
+Then upload the joined file on the camera's page and redraw the zone on it. `models/cane.onnx` is trained on these three cane clips, so the demo shows it at its best; the seeded zone fits `cane-a.mp4` as it is.
