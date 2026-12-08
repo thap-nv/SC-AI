@@ -221,6 +221,22 @@ def close_incident(db: Session, incident_id: str, ended_at: datetime) -> Inciden
     return loaded
 
 
+def attach_clip(db: Session, incident_id: str, object_key: str) -> Incident:
+    """The worker's clip of the whole violation, everyone but the one at fault blurred, uploaded once it is over."""
+    incident = _reload(db, incident_id)
+    if incident is None:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    if not object_key.startswith(f"incidents/{incident.id}/"):
+        raise HTTPException(status_code=400, detail="A clip is kept under its incident")
+    incident.clip_uri = object_key
+    incident.updated_at = datetime.now(timezone.utc)
+    db.add(IncidentEvidence(incident_id=incident.id, kind="clip", object_key=object_key))
+    db.commit()
+    loaded = _reload(db, incident.id)
+    notify(loaded)
+    return loaded
+
+
 def review_incident(db: Session, incident: Incident, user, decision: str, comment: str) -> Incident:
     allowed = REVIEW_TRANSITIONS.get(incident.status, set())
     if decision not in allowed:

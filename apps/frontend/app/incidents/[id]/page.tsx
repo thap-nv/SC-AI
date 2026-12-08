@@ -11,6 +11,28 @@ import { eventLabel, formatWhen, incidentMoment, shortId, STATUS_LABELS } from "
 
 type Feedback = { id: string; decision: string; comment: string; user_name: string; created_at: string };
 
+// The worker's clip of the whole violation, everyone but the person at fault blurred.
+function ViolationClip({ id, className = "" }: { id: string; className?: string }) {
+  const [src, setSrc] = useState("");
+  useEffect(() => {
+    let alive = true;
+    let current = "";
+    api<Blob>(`/api/incidents/${id}/clip`)
+      .then((blob) => {
+        current = URL.createObjectURL(blob);
+        if (alive) setSrc(current);
+        else URL.revokeObjectURL(current);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+      if (current) URL.revokeObjectURL(current);
+    };
+  }, [id]);
+  if (src) return <video src={src} controls autoPlay muted loop playsInline className={`bg-ink object-contain ${className}`} />;
+  return <div className={`grid place-items-center bg-stripes font-mono text-[11.5px] text-husk-500 ${className}`}>violation clip</div>;
+}
+
 export default function IncidentDetailPage() {
   const params = useParams<{ id: string }>();
   const [incident, setIncident] = useState<Incident | null>(null);
@@ -18,6 +40,7 @@ export default function IncidentDetailPage() {
   const [comment, setComment] = useState("");
   const [error, setError] = useState("");
   const [canReview, setCanReview] = useState(false);
+  const [view, setView] = useState<"clip" | "snapshot">("clip");
   useEffect(() => setCanReview(["ADMIN", "SAFETY_MANAGER"].includes(getUser()?.role || "")), []);
 
   function load() {
@@ -42,6 +65,9 @@ export default function IncidentDetailPage() {
   }
 
   const open = incident && ["NEW", "CONFIRMED"].includes(incident.status);
+  const showClip = Boolean(incident?.clip_uri) && (view === "clip" || !incident?.snapshot_uri);
+  // The clip is cut from the replay, which waits a minute to know who was at fault from the start.
+  const clipComing = incident && !incident.clip_uri && Date.now() - new Date(incident.created_at).getTime() < 5 * 60 * 1000;
 
   return (
     <Shell title={incident ? eventLabel(incident.event_type) : "Incident"} back={{ href: "/incidents", label: "Incidents" }}>
@@ -50,12 +76,24 @@ export default function IncidentDetailPage() {
         <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
           <section className="panel overflow-hidden">
             <div className="relative aspect-video bg-stripes">
-              {incident.snapshot_uri ? (
+              {showClip ? (
+                <ViolationClip id={params.id} className="absolute inset-0 h-full w-full" />
+              ) : incident.snapshot_uri ? (
                 <Snapshot path={`/api/incidents/${params.id}/snapshot`} alt="Incident snapshot" placeholder="evidence snapshot" className="absolute inset-0 h-full w-full" />
               ) : (
                 <div className="grid h-full place-items-center font-mono text-xs text-husk-500">No snapshot was stored for this incident.</div>
               )}
+              {incident.clip_uri && incident.snapshot_uri ? (
+                <div className="absolute right-3 top-3 flex overflow-hidden rounded-md border border-line-soft bg-white/90 text-xs font-medium">
+                  {(["clip", "snapshot"] as const).map((option) => (
+                    <button key={option} type="button" onClick={() => setView(option)} className={`px-3 py-1.5 ${view === option ? "bg-bark-800 text-white" : "text-bark-600"}`}>
+                      {option === "clip" ? "Violation clip" : "Snapshot"}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
             </div>
+            {clipComing ? <div className="border-t border-line-soft px-4 py-2 text-xs text-bark-500">The clip of the whole violation, with everyone else blurred, is added about a minute after the alert.</div> : null}
             <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs text-bark-500">
               <span>The recording around it is kept for 24 hours. Replay it next to another camera, such as the sink camera for a door alert.</span>
               <Link href={`/replay?a=${incident.camera_id}&at=${encodeURIComponent(incidentMoment(incident))}`} className="link shrink-0 text-[13px]">Replay →</Link>

@@ -34,6 +34,7 @@ from app.handwash import HANDWASH_CONDITION, STEP_NAMES, Wash, WashTracker, chec
 from app.logging_utils import event
 from app.metrics import camera_fps, camera_up, detections_total, dropped_frames, frames_processed, incidents_created, inference_latency
 from app.rule_engine import ALLOWED_VEHICLES, PPE_CONDITIONS, Observation, RuleConfig, RuleEngine
+from app.focus import FocusClips
 from app.recorder import Recorder
 from app.sources import FrameSource
 from app.storage import ObjectStore
@@ -169,7 +170,7 @@ class CameraLoop:
         self.stop = stop
         self.api = ApiClient(settings)
         self.store = ObjectStore(settings)
-        self.source = FrameSource(camera_id)
+        self.source = FrameSource(camera_id, settings.loop_videos)
         self.engine = RuleEngine()
         self.tracker = None
         self.tracker_fps = None
@@ -215,10 +216,21 @@ class CameraLoop:
         # Washes ended at the sinks of this worker, and the people going through the doors of this camera.
         self.ledger = LEDGER
         self.doors = DoorWatch()
+        # Who has been judged at a door: name -> (the door check, None for a door that needs no wash; from, to;
+        # when). The recording draws it on their way to the door, from..to, where the live view could not know
+        # it yet, and drops the "checking" label after.
+        self.verdicts: dict[str, tuple[dict | None, float, float, float]] = {}
+        # Who went through a door -> the last time their feet were in it, until they are out of it: the recording
+        # keeps their verdict on them as long as they are seen going through.
+        self.in_door: dict[str, float] = {}
         # The door camera's number for the person at the tap of each wash under way, kept while they are hidden.
         self.wash_people: dict[str, str] = {}
         # What this camera saw, overlay included, for the replay screen. None when recording is off.
-        self.recorder = Recorder(camera_id, self.store, settings.recording_segment_s, settings.recording_keep_hours, settings.recording_width) if settings.recording_enabled else None
+        self.recorder = Recorder(camera_id, self.store, settings.recording_segment_s, settings.recording_keep_hours, settings.recording_width, settings.recording_delay_s) if settings.recording_enabled else None
+        # From the same frames, a clip of each door violation with everyone else blurred, for its incident.
+        self.focus = FocusClips(self.store, lambda incident_id, key: self.api.attach_clip(incident_id, key)) if self.recorder is not None else None
+        # Who was judged at a door -> the incident raised on them, for that clip.
+        self.incident_of: dict[str, str] = {}
 
     def _load_models(self):
         try:
@@ -324,6 +336,13 @@ class CameraLoop:
         frame, source_state = self.source.read(camera, self.store, self.settings)
         if frame is None:
             camera_up.labels(camera_id=camera["id"]).set(0)
+            if self.source.take_ended():
+                # An uploaded video played once ends a scene as one starting over does: whoever has their feet
+                # in a door when it ends went through it. On the sample door clip the last washer was in the
+                # clean area door for the last 2 s and, forgotten, was never checked. A wash still running is
+                # reported too.
+                self._finish_washes(camera)
+                self._end_scene(camera, time.time())
             # A wash cut off by the camera going offline cannot be judged. Kept, it would be reported
             # as soon as frames came back, from a different video.
             self.washes.forget(set())
@@ -372,10 +391,9 @@ class CameraLoop:
         camera_fps.labels(camera_id=camera["id"]).set(achieved)
         render = lambda: annotate(frame, camera.get("zones") or [], enriched)
         if self.recorder is not None:
-            # Every processed frame is recorded, so the overlay is drawn once here and shared with the preview.
-            drawn = render()
-            self.recorder.add(drawn, now)
-            render = lambda: drawn
+            # Drawn once the frame has waited, with the door verdicts reached by then.
+            zones = camera.get("zones") or []
+            self.recorder.add(frame, now, lambda image: self._draw_replay(image, zones, enriched, now))
         self._maybe_store_preview(camera["id"], frame, render, fps_setting)
         self._heartbeat(camera, "AI_PROCESSING", enriched, latency * 1000.0, achieved, source_state)
 
@@ -462,6 +480,18 @@ class CameraLoop:
         TAPS.wash(camera["id"], camera.get("factory_id") or "", washing, now)
         return tracks
 
+    def _finish_washes(self, camera: dict) -> None:
+        """Reports every wash still running, as _handwash does when the video starts over."""
+        if self.gestures is None:
+            return
+        rules = [rule for rule in camera.get("rules") or [] if rule.get("enabled") and rule["condition_type"] == HANDWASH_CONDITION]
+        zones = {zone["id"]: zone for zone in camera.get("zones") or []}
+        skipped = {step.strip() for step in self.settings.handwash_skip_steps.split(",")}
+        checked = checked_parts(set(self.gestures.steps), skipped)
+        for zone_id, wash in self.washes.finish_all():
+            if zone_id in zones:
+                self._report_wash(camera, zones[zone_id], wash, [rule for rule in rules if rule["zone_id"] == zone_id], checked)
+
     def _joints_in(self, frame, zone: dict) -> list:
         """The joints of the hands within the zone's bounding box, in frame pixels."""
         height, width = frame.shape[:2]
@@ -497,15 +527,12 @@ class CameraLoop:
             event(log, "hand wash cut into by the start of the video; not judged", camera_id=camera["id"], track_id=wash.id)
             return
         missed = missing_steps(wash, checked, rule_config(rules[0]).min_duration_s) if rules else []
-        self.ledger.publish(WashRecord(camera["factory_id"], camera["id"], wash.id, wash.last_seen_at, missed, wash.seen_s, station=zone.get("name") or "", started_at=wash.started_at))
+        self.ledger.publish(WashRecord(camera["factory_id"], camera["id"], wash.id, wash.last_seen_at, missed, wash.seen_s, station=zone.get("name") or "", started_at=wash.started_at, person=self.wash_people.get(wash.id)))
         for rule in rules:
             min_step_s = rule_config(rule).min_duration_s
             missing = missing_steps(wash, checked, min_step_s)
             if not missing:
                 event(log, "hand wash complete", camera_id=camera["id"], rule_id=rule["id"], track_id=wash.id)
-                continue
-            if self._quiet_until(camera, rule["id"], rule_config(rule).cooldown_s, wash.last_seen_at) is not None:
-                event(log, f"hand wash incomplete, missed {', '.join(missing)}; not reported, the video is playing again", camera_id=camera["id"], rule_id=rule["id"], track_id=wash.id)
                 continue
             track = _wash_track(wash, wash.frame, wash_checks(wash, checked, min_step_s, finished=True), self.wash_people.get(wash.id))
             note = f"Wash {round(wash.seen_s)} s, missed: " + ", ".join(STEP_NAMES[step] for step in missing)
@@ -550,6 +577,15 @@ class CameraLoop:
         doors = [zone for zone in camera.get("zones") or [] if zone.get("zone_type") == DOOR_ZONE]
         sinks = [zone for zone in camera.get("zones") or [] if zone.get("zone_type") == SINK_ZONE]
         min_s = min(rule_config(rule).min_duration_s for rule in rules)
+        # Ids the tracker kept on after the person went through a door are known by their new number from here on.
+        tracker_ids = {}
+        renamed = []
+        for track in tracks:
+            if track["class_name"] == "person" and not track.get("in_vehicle"):
+                tracker_ids[self.doors.fresh(track["track_id"])] = track["track_id"]
+                track = {**track, "track_id": self.doors.fresh(track["track_id"])}
+            renamed.append(track)
+        tracks = renamed
         live = {track["track_id"] for track in tracks}
         if sinks:
             stations = {
@@ -563,22 +599,61 @@ class CameraLoop:
             if track["class_name"] != "person" or track.get("in_vehicle"):
                 named.append(track)
                 continue
+            tracker_id = tracker_ids[track["track_id"]]
             if sinks:
                 station = stations[track["track_id"]]
                 track = {**track, "track_id": self.doors.rename(track["track_id"], station, live, now)}
                 self.doors.at_sink(track["track_id"], station, now)
-            named.append(track)
             zone = next((door for door in doors if bbox_foot_in_polygon(door.get("polygon"), track["bbox_norm"])), None)
             if self.doors.observe(track, zone, now, min_s, frame) is not None:
                 self.doors.results[track["track_id"]] = {"item": "door", "text": f"{zone.get('name') or 'Door'}: checking wash", "state": "unknown"}
+            if zone is not None and track["track_id"] in self.doors.crossed and not self.doors.came_out(track["track_id"]):
+                self.in_door[track["track_id"]] = now
+            if track["track_id"] in self.doors.gone:
+                # They went in: their mark goes with them, and whoever the tracker's id is on now starts afresh.
+                track = {**track, "track_id": self.doors.retire(tracker_id, track["track_id"], now, self.tracker.new_id())}
+            named.append(track)
         tracks = named
         self.doors.forget({track["track_id"] for track in tracks}, now)
         if sinks:
             TAPS.post(camera["id"], camera["factory_id"], self.doors.standing(now), len(sinks) == 1, now, self.doors.hidden(now))
         for crossing in self.doors.due(now, self.settings.handwash_gap_s + DOOR_WAIT_S):
             self._judge_crossing(camera, rules, crossing, self._door_window(rules), now)
-        results = self.doors.results
+        # The verdict shows while they go through the door, not on them coming back out.
+        results = {name: check for name, check in self.doors.results.items() if not self.doors.came_out(name)}
         return [{**track, "checks": (track.get("checks") or []) + [results[track["track_id"]]]} if track["track_id"] in results else track for track in tracks]
+
+    def _draw_replay(self, image, zones: list[dict], tracks: list[dict], at: float):
+        settled = self._settled(tracks, at)
+        if self.focus is not None:
+            self.focus.add(image, at, settled, self.incident_of)
+        return annotate(image, zones, settled)
+
+    def _settled(self, tracks: list[dict], at: float) -> list[dict]:
+        """The tracks of a frame seen at at, each person judged at a door since then with that verdict if it was
+        on their way to the door or going through it, and with no door label once they were out of it again."""
+        settled = []
+        for track in tracks:
+            verdict = self.verdicts.get(track["track_id"])
+            if track["class_name"] == "person" and verdict is not None and at <= verdict[3]:
+                check, start, end, _ = verdict
+                end = max(end, self.in_door.get(track["track_id"], end))
+                checks = [item for item in track.get("checks") or [] if item.get("item") != "door"]
+                track = {**track, "checks": checks + ([check] if check and start <= at <= end else [])}
+            elif track["class_name"] == "person" and track["track_id"] not in self.doors.crossed:
+                # "Checking" on someone whose crossing came to no verdict: they stepped back, or their id moved on.
+                track = {**track, "checks": [item for item in track.get("checks") or [] if item.get("item") != "door" or item.get("state") != "unknown"]}
+            settled.append(track)
+        return settled
+
+    def _verdict(self, crossing: Crossing, check: dict | None, now: float) -> None:
+        """Notes the verdict for the recording. A number given anew to whoever the tracker kept an id on after
+        someone went through a door may have been on that someone coming back out, or the tracker may have moved
+        it between people: their way to the door starts at the sink, or at the door itself when never at one."""
+        start = float("-inf")
+        if crossing.track_id in self.doors.reborn.values():
+            start = crossing.stays[0].since if crossing.stays else crossing.crossed_at
+        self.verdicts[crossing.track_id] = (check, start, crossing.crossed_at, now)
 
     def _door_window(self, rules: list[dict]) -> float:
         return max(float((rule.get("extensions") or {}).get("window_s") or self.settings.wash_to_door_s) for rule in rules)
@@ -586,22 +661,30 @@ class CameraLoop:
     def _judge_crossing(self, camera: dict, rules: list[dict], crossing: Crossing, window_s: float, now: float) -> None:
         door_name = crossing.zone.get("name") or "a door"
         sinks = [zone for zone in camera.get("zones") or [] if zone.get("zone_type") == SINK_ZONE]
+        # The wash whose hands the sink camera tagged with their number is theirs. Seeing the sink, a wash not
+        # tagged is the one at the tap they stood at until it ended, unless someone found hidden there did: one
+        # never at it takes none.
+        others = self.doors.others(crossing.track_id, now)
+        record = self.ledger.take(
+            camera["factory_id"], crossing.crossed_at, window_s, crossing.stays if sinks else None, any_station=len(sinks) == 1, others=others, person=crossing.track_id
+        )
         if not crossing.at_sink and sinks:
-            # This camera sees the sink and they were not at it: a wash just ended is someone else's.
-            record, why = None, "not seen at the sink"
+            why = "not seen at the sink"
         else:
-            # Seeing the sink, the wash is the one at the tap they stood at until it ended, unless someone found hidden there did.
-            others = self.doors.others(crossing.track_id, now)
-            record = self.ledger.take(camera["factory_id"], crossing.crossed_at, window_s, crossing.stays if sinks else None, any_station=len(sinks) == 1, others=others)
             why = f"with no wash {'of theirs ' if sinks else ''}before"
         broken = door_verdicts(rules, crossing.zone["id"], record)
+        self.verdicts = {name: verdict for name, verdict in self.verdicts.items() if now - verdict[3] <= self.settings.recording_delay_s + 60.0}
+        self.incident_of = {name: incident_id for name, incident_id in self.incident_of.items() if name in self.verdicts}
+        self.in_door = {name: seen for name, seen in self.in_door.items() if name in self.verdicts or name in self.doors.crossed}
         if not broken:
             if record is None:
-                # Through a door that needs no full wash: not checked.
-                self.doors.results.pop(crossing.track_id, None)
+                # Through a door that needs no wash, without one: said so, everyone through a door has a label.
+                self.doors.results[crossing.track_id] = {"item": "door", "text": f"No wash needed, {door_name}", "state": "ok"}
+                self._verdict(crossing, self.doors.results[crossing.track_id], now)
                 event(log, f"through {door_name}, {why}", camera_id=camera["id"], track_id=crossing.track_id)
             else:
                 self.doors.results[crossing.track_id] = {"item": "door", "text": f"Washed, {door_name}", "state": "ok"}
+                self._verdict(crossing, self.doors.results[crossing.track_id], now)
                 event(log, f"through {door_name} {round(max(0, crossing.crossed_at - record.ended_at))} s after a wash", camera_id=camera["id"], track_id=crossing.track_id)
             return
         ago = 0 if record is None else max(0, round(crossing.crossed_at - record.ended_at))
@@ -618,13 +701,16 @@ class CameraLoop:
                 note = f"Through {door_name} {ago} s after a wash that missed: " + ", ".join(STEP_NAMES.get(step, step) for step in record.missing)
                 check = {"item": "door", "text": "Entered, wash incomplete", "state": "violation"}
             self.doors.results[crossing.track_id] = check
+            self._verdict(crossing, check, now)
             self._report_door(camera, rule, crossing, record, note, check)
 
     def _report_door(self, camera: dict, rule: dict, crossing: Crossing, record: WashRecord | None, note: str, check: dict) -> None:
-        """An incident already over: from the end of the wash, or the step through the door with no wash, to that step."""
-        if self._quiet_until(camera, rule["id"], rule_config(rule).cooldown_s, crossing.crossed_at) is not None:
-            event(log, f"{note}; not reported, the video is playing again", camera_id=camera["id"], rule_id=rule["id"], track_id=crossing.track_id)
-            return
+        """An incident already over: from the end of the wash, or the step through the door with no wash, to that step.
+
+        Reported every time, as the replay shows it, on a video playing over too: each verdict is one person's, and
+        held to one alert per cooldown, the second of the two people through the door on the sample clip was
+        judged in every play from the second on and never alerted.
+        """
         track = {**crossing.track, "checks": [check]}
         crop = crop_of(crossing.frame, crossing.track["bbox_xyxy"])
         payload = {
@@ -649,6 +735,7 @@ class CameraLoop:
                 return
             self.api.close_incident(body["id"], iso(crossing.crossed_at))
             self._note_end(rule["id"], crossing.crossed_at)
+            self.incident_of[crossing.track_id] = body["id"]
         except Exception:
             log.exception("door incident failed", extra={"camera_id": camera["id"], "rule_id": rule["id"], "track_id": crossing.track_id})
             return
@@ -787,7 +874,7 @@ class CameraLoop:
         if rules:
             # Whoever the end of the clip caught stepping through a door went through it, and is judged now
             # rather than forgotten with the scene.
-            for crossing in self.doors.cut():
+            for crossing in self.doors.cut(now):
                 self._judge_crossing(camera, rules, crossing, self._door_window(rules), now)
         self.doors.forget()
 
@@ -797,7 +884,7 @@ class CameraLoop:
         Each play of a clip is a new scene (see _end_scene), so every play raised its alerts again: a 10 s clip
         with a person and a car in the lane made 12 incidents a minute, all repeats. From the second play on a
         rule alerts at most once per cooldown, counted from the end of its last incident. The first play, and
-        an RTSP camera, alert as before. A cooldown of 0 turns it off.
+        an RTSP camera, alert as before. A cooldown of 0 turns it off. A wash or door verdict is not held back.
         """
         if cooldown_s <= 0 or self.looped_url is None or self.looped_url != camera.get("stream_url"):
             return None
@@ -878,6 +965,8 @@ class CameraLoop:
     def _end_recording(self) -> None:
         if self.recorder is not None:
             self.recorder.finish()
+        if self.focus is not None:
+            self.focus.finish()
 
     def _heartbeat(self, camera: dict, status: str, tracks: list[dict], inference_ms: float, achieved: float, source_state: str = "") -> None:
         """The dashboard polls once a second, so a few heartbeats a second are enough. A status change goes out at once."""

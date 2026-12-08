@@ -76,3 +76,42 @@ def test_frames_become_segments_cut_by_length_and_uploaded(tmp_path):
     path.write_bytes(store.objects[keys[0]])
     probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_name,width,height", "-of", "csv=p=0", str(path)], capture_output=True, text=True)
     assert probe.stdout.strip() == "h264,320,180"
+
+
+def test_a_frame_is_drawn_only_after_its_wait_with_what_is_known_by_then(monkeypatch):
+    rec = Recorder("cam-1", Store(), 60, 24, 960, delay_s=10)
+    written = []
+    monkeypatch.setattr(rec, "_write", lambda frame, at: written.append((at, int(frame[0, 0, 0]))))
+    known = {"verdict": 0}
+    draw = lambda image: np.full_like(image, known["verdict"])
+    frame = np.zeros((90, 160, 3), np.uint8)
+    rec.add(frame, 100.0, draw)
+    rec.add(frame, 105.0, draw)
+    assert written == []
+    known["verdict"] = 200  # found out at 106, drawn on the frames seen before
+    rec.add(frame, 110.0, draw)
+    assert [at for at, _ in written] == [100.0] and 195 <= written[0][1] <= 205
+    rec.finish()
+    assert [at for at, _ in written] == [100.0, 105.0, 110.0] and not rec.waiting
+
+
+def test_frames_fill_the_fixed_rate_by_when_they_were_seen(monkeypatch):
+    rec = Recorder("cam-1", Store(), 60, 24, 960)
+
+    class Pipe:
+        def __init__(self):
+            self.frames = 0
+
+        def write(self, data):
+            self.frames += 1
+
+    def start(size, at):
+        rec.process, rec.size, rec.started_at, rec.last_at, rec.written = type("P", (), {"stdin": Pipe()})(), size, at, at, 0
+        return True
+
+    monkeypatch.setattr(rec, "_start", start)
+    frame = np.zeros((90, 160, 3), np.uint8)
+    for at in [100.0, 100.5, 100.52, 101.0]:
+        rec.add(frame, at)
+    # 0.5 s apart at 10 a second is 5 slots each; the frame 0.02 s after another has none of its own.
+    assert rec.process.stdin.frames == 11 and rec.last_at == 101.0

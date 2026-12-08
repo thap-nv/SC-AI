@@ -38,6 +38,10 @@ class PersonTracker:
         incoming = sv.Detections(xyxy=xyxy, confidence=confidence, class_id=class_id)
         return _to_dicts(self.tracker.update_with_detections(incoming))
 
+    def new_id(self) -> str:
+        """A number the tracker has not given and never will, for someone it kept following under another's id."""
+        return str(int(self.tracker.external_id_counter.new_id()))
+
 
 def _to_dicts(tracked: sv.Detections) -> list[dict]:
     if tracked.tracker_id is None or len(tracked) == 0:

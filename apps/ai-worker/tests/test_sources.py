@@ -72,6 +72,28 @@ def test_a_video_that_starts_over_says_so_once(monkeypatch):
     assert source.take_rewound() is False
 
 
+def test_a_video_played_once_stops_at_its_end_and_stays_stopped(monkeypatch):
+    clock = [100.0]
+    source = _source_at(clock, monkeypatch)
+    source.loop = False
+    source.capture.isOpened = lambda: True
+    source.capture.release = lambda: None
+    source.kind, source.key = "file", "videos/clip.mp4"
+    for step in range(30):
+        clock[0] = 100.0 + step * 0.1
+        source._read_file("videos/clip.mp4", None)
+    clock[0] = 102.9  # frame 87 of 90
+    assert int(source._read_file("videos/clip.mp4", None)[0, 0, 0]) == 87
+    clock[0] = 103.5  # past the end
+    assert source._read_file("videos/clip.mp4", None) is None
+    assert source.take_rewound() is False
+    assert source.take_ended() is True
+    assert source.take_ended() is False
+    clock[0] = 104.0  # not opened and played again
+    assert source._read_file("videos/clip.mp4", None) is None
+    assert source.capture is None
+
+
 def test_after_a_stall_the_video_carries_on_instead_of_racing_ahead(monkeypatch):
     clock = [100.0]
     source = _source_at(clock, monkeypatch)

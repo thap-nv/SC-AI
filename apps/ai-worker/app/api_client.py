@@ -33,6 +33,10 @@ class ApiClient:
         response.raise_for_status()
         return response.json()
 
+    def attach_clip(self, incident_id: str, object_key: str) -> None:
+        response = self.http.post(f"{self.base}/api/internal/incidents/{incident_id}/clip", json={"object_key": object_key})
+        response.raise_for_status()
+
     def close_incident(self, incident_id: str, ended_at: str) -> None:
         response = self.http.post(
             f"{self.base}/api/internal/incidents/{incident_id}/close",

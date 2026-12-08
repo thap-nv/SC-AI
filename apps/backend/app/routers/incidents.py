@@ -90,6 +90,17 @@ def snapshot(incident_id: str, db: Session = Depends(get_db), _: User = Depends(
     return Response(content=data, media_type="image/jpeg")
 
 
+@router.get("/{incident_id}/clip")
+def clip(incident_id: str, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    incident = _load(db, incident_id)
+    if not incident.clip_uri:
+        raise HTTPException(status_code=404, detail="No clip for this incident")
+    data = get_bytes(incident.clip_uri)
+    if data is None:
+        raise HTTPException(status_code=404, detail="Clip file is missing")
+    return Response(content=data, media_type="video/mp4", headers={"Cache-Control": "private, max-age=86400"})
+
+
 def _decide(incident_id: str, decision: str, body: ReviewIn, db: Session, user: User) -> IncidentOut:
     incident = _load(db, incident_id)
     return incident_out(review_incident(db, incident, user, decision, body.comment))

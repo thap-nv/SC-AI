@@ -89,6 +89,8 @@ services:
       AI_THREADS: ${AI_THREADS:-2}
       MODEL_PATH: /models
       DEFAULT_AI_FPS: ${DEFAULT_AI_FPS:-5}
+      # true: uploaded videos start over at their end. false: each plays once.
+      LOOP_VIDEOS: ${LOOP_VIDEOS:-false}
       PPE_INTERVAL_S: ${PPE_INTERVAL_S:-0.3}
       # Hand-washing steps never checked. Set "fingers" when only the reference handwash.onnx is installed.
       HANDWASH_SKIP_STEPS: ${HANDWASH_SKIP_STEPS-}

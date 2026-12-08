@@ -79,8 +79,14 @@ def loop_clock(factory_id: str) -> LoopClock:
 
 
 class FrameSource:
-    def __init__(self, camera_id: str):
+    def __init__(self, camera_id: str, loop: bool = True):
         self.camera_id = camera_id
+        # Whether an uploaded video starts over at its end. Played once, it then reads as offline until another
+        # video is set or the worker restarts.
+        self.loop = loop
+        self.ended_key: str | None = None
+        # Set when an uploaded video played once ends, until take_ended() reads it.
+        self.ended = False
         self.capture = None
         self.kind = None
         self.key = None
@@ -90,6 +96,10 @@ class FrameSource:
         self.clock: LoopClock | None = None
         self.round = 0
         self._restart_clock()
+
+    def take_ended(self) -> bool:
+        ended, self.ended = self.ended, False
+        return ended
 
     def take_rewound(self) -> bool:
         rewound, self.rewound = self.rewound, False
@@ -144,6 +154,8 @@ class FrameSource:
         return frame
 
     def _read_file(self, object_key: str, store, factory_id: str | None = None):
+        if object_key == self.ended_key:
+            return None
         local = Path("/tmp/safety-videos") / f"{self.camera_id}.mp4"
         if self.kind != "file" or self.key != object_key or self.capture is None or not self.capture.isOpened():
             self.close()
@@ -164,6 +176,12 @@ class FrameSource:
             # Another clip of the factory ended: start over with it.
             self._rewind(*self.clock.now())
         frame = self._frame_due()
+        if frame is None and not self.loop:
+            log.info("uploaded video ended", extra={"camera_id": self.camera_id})
+            self.ended_key = object_key
+            self.ended = True
+            self.close()
+            return None
         if frame is None:
             self._rewind(*(self.clock.restart(self.round) if self.clock is not None else (time.monotonic(), 0)))
             frame = self._frame_due()

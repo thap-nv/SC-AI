@@ -215,6 +215,10 @@ class IncidentClose(BaseModel):
     ended_at: datetime
 
 
+class IncidentClip(BaseModel):
+    object_key: str
+
+
 class HeartbeatIn(BaseModel):
     status: str
     frames_processed: int = 0

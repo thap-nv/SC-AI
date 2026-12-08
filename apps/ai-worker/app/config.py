@@ -24,6 +24,9 @@ class Settings(BaseSettings):
     # Inference threads per camera. Cameras run in parallel, so a few threads each keeps them from fighting over cores.
     ai_threads: int = 2
     config_refresh_s: float = 1.0
+    # Whether an uploaded video starts over at its end. Off, each plays once, so a clip does not raise the same
+    # alerts every round.
+    loop_videos: bool = False
     heartbeat_every_s: float = 0.5
     # How often each person's PPE is read again. ppe.onnx runs once per person crop, so not every frame.
     ppe_interval_s: float = 0.3
@@ -49,6 +52,9 @@ class Settings(BaseSettings):
     recording_keep_hours: float = 24.0
     recording_segment_s: float = 60.0
     recording_width: int = 960
+    # How long a frame waits before it is drawn and recorded: a door verdict reached within it colours the person
+    # in every frame of that stretch.
+    recording_delay_s: float = 60.0
 
 
 @lru_cache

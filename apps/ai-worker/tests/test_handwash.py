@@ -107,12 +107,24 @@ def test_skipping_a_step_skips_it_for_both_hands():
 
 def test_reads_with_chances_credit_every_step_by_its_chance():
     tracker = WashTracker()
-    chances = {"backs": 0.6, "thumbs": 0.3, "fingertips": 0.1}
+    chances = {"backs": 0.25, "thumbs": 0.15, "fingertips": 0.1}
     for tick in range(26):
-        tracker.observe("sink", ("backs", 0.6, BOX, chances), 1000.0 + tick * 0.2)
+        tracker.observe("sink", ("backs", 0.25, BOX, chances), 1000.0 + tick * 0.2)
     step_s = tracker.washes["sink"].step_s
     # 25 gaps of 0.2 s after the first read: 5 s shared out by chance.
-    assert [round(step_s[step], 2) for step in ("backs", "thumbs", "fingertips")] == [3.0, 1.5, 0.5]
+    assert [round(step_s[step], 2) for step in ("backs", "thumbs", "fingertips")] == [1.25, 0.75, 0.5]
+
+
+def test_sure_reads_with_the_hands_lost_every_other_read_credit_the_step_all_the_time():
+    # Step 4 of the site's sink: the hands lost every other read while rubbing the backs of the fingers.
+    tracker = WashTracker()
+    tracker.observe("sink", ("interlaced", 0.9, BOX, {"interlaced": 0.9}), 1000.0)
+    for tick in range(1, 11):
+        read = ("fingers", 0.9, BOX, {"fingers": 0.9, "backs_right": 0.02}) if tick % 2 == 0 else None
+        tracker.observe("sink", read, 1000.0 + tick * 0.2)
+    step_s = tracker.washes["sink"].step_s
+    assert round(step_s["fingers"], 2) == 2.0
+    assert "backs_right" not in step_s
 
 
 def test_hands_away_for_less_than_the_gap_keep_the_same_wash():
@@ -421,6 +433,20 @@ def test_an_uploaded_video_starting_over_ends_the_wash_there():
     assert len(api.opened) == 1 and api.closed[0][0] == "inc-1"
 
 
+def test_an_uploaded_video_played_once_ending_mid_wash_reports_the_wash():
+    loop = CameraLoop("cam-wash", Settings(ai_mode="REAL", model_path="/nowhere", handwash_skip_steps=""), threading.Event())
+    api = FakeApi()
+    loop.api = api
+    loop.gestures = DemoHandwashDetector()
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    start = 7000.0 * WASH_PERIOD_S + 40.0
+    for tick in range(60):
+        loop._handwash(frame, CAMERA, start + tick * 0.2, False)
+    assert api.opened == []
+    loop._finish_washes(CAMERA)
+    assert len(api.opened) == 1 and loop.washes.washes == {}
+
+
 def test_a_wash_already_under_way_when_the_video_starts_over_is_neither_reported_nor_left_for_a_door():
     loop = CameraLoop("cam-wash", Settings(ai_mode="REAL", model_path="/nowhere", handwash_skip_steps=""), threading.Event())
     api = FakeApi()
@@ -435,7 +461,7 @@ def test_a_wash_already_under_way_when_the_video_starts_over_is_neither_reported
     assert api.opened == [] and loop.ledger.records == []
 
 
-def test_a_video_playing_over_reports_the_same_wash_once_per_cooldown():
+def test_a_video_playing_over_reports_the_wash_in_every_play():
     loop = CameraLoop("cam-wash", Settings(ai_mode="REAL", model_path="/nowhere", handwash_skip_steps=""), threading.Event())
     api = FakeApi()
     loop.api = api
@@ -448,7 +474,7 @@ def test_a_video_playing_over_reports_the_same_wash_once_per_cooldown():
         for tick in range(60):
             loop._handwash(frame, camera, start + tick * 0.2, False)
         loop._handwash(frame, camera, start + 12.0, False, restarted=True)
-    assert len(api.opened) == 1
+    assert len(api.opened) == 2, "each play's wash is alerted, as the replay shows it"
 
 
 def test_without_a_hand_wash_rule_the_gesture_model_is_never_loaded():

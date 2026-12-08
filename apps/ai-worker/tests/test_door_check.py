@@ -7,6 +7,7 @@ from app.door_check import TAPS, Stay, TapBoard, WashLedger, WashRecord, door_ve
 from app.drawing import track_tag
 from app.handwash import Wash
 from app.runtime import CameraLoop
+from app.tracker import PersonTracker
 
 CLEAN = {"id": "clean", "name": "Clean area door", "zone_type": "DOOR", "polygon": [[0.0, 0.5], [0.4, 0.5], [0.4, 1.0], [0.0, 1.0]]}
 OTHER = {"id": "other", "name": "Other door", "zone_type": "DOOR", "polygon": [[0.6, 0.5], [1.0, 0.5], [1.0, 1.0], [0.6, 1.0]]}
@@ -54,7 +55,7 @@ HALLWAY = (0.45, 0.1, 0.55, 0.4)
 def door_loop() -> tuple[CameraLoop, FakeApi, WashLedger]:
     loop = CameraLoop("cam-door", Settings(ai_mode="DEMO"), threading.Event())
     api, ledger = FakeApi(), WashLedger()
-    loop.api, loop.ledger = api, ledger
+    loop.api, loop.ledger, loop.tracker = api, ledger, PersonTracker()
     return loop, api, ledger
 
 
@@ -143,8 +144,10 @@ def test_a_wash_ending_just_after_the_step_through_is_still_matched():
 def test_through_a_door_needing_no_wash_without_one_or_only_past_a_door_raises_nothing():
     loop, api, ledger = door_loop()
     walk(loop, HALLWAY, 999.0, 1.0)
-    walk(loop, AT_OTHER, 1000.0, 5.0)
+    tracks = walk(loop, AT_OTHER, 1000.0, 5.0)
     assert api.opened == []
+    # Not a violation, but still labelled: everyone through a door shows what was found.
+    assert tracks[0]["checks"][-1] == {"item": "door", "text": "No wash needed, Other door", "state": "ok"}
     ledger.publish(WashRecord("f-1", "cam-wash", "w-1", 1010.0))
     # Feet in the door for less than the rule's minimum is someone walking past it.
     loop._doors(CAMERA, FRAME, [person(HALLWAY, "8")], 1010.8)
@@ -189,6 +192,43 @@ def test_one_stepping_into_a_door_as_the_video_ends_went_through_it():
     assert api.opened == []
     loop._end_scene(CAMERA, 1000.4)
     assert [payload["rule_id"] for payload in api.opened] == ["rule-full"]
+
+
+def test_one_in_a_door_when_a_video_played_once_ends_went_through_it():
+    loop, api, ledger = door_loop()
+    walk(loop, HALLWAY, 999.0, 1.0)
+    walk(loop, AT_CLEAN, 1000.0, 0.4)
+    assert api.opened == []
+
+    class Ended:
+        def read(self, camera, store, settings):
+            return None, "offline"
+
+        def take_ended(self):
+            return True
+
+    loop.source = Ended()
+    loop._heartbeat = lambda *args, **kwargs: None
+    loop._step(CAMERA)
+    assert [payload["rule_id"] for payload in api.opened] == ["rule-full"]
+
+
+def test_feet_read_out_of_a_door_just_before_the_video_ends_still_went_through_it():
+    loop, api, ledger = door_loop()
+    walk(loop, HALLWAY, 999.0, 1.0)
+    walk(loop, AT_CLEAN, 1000.0, 0.3)
+    walk(loop, HALLWAY, 1000.3, 0.2)
+    loop._end_scene(CAMERA, 1000.5)
+    assert [payload["rule_id"] for payload in api.opened] == ["rule-full"]
+
+
+def test_one_out_of_a_door_for_long_before_the_video_ends_did_not_go_through_it():
+    loop, api, ledger = door_loop()
+    walk(loop, HALLWAY, 999.0, 1.0)
+    walk(loop, AT_CLEAN, 1000.0, 0.3)
+    walk(loop, HALLWAY, 1000.3, 3.0)
+    loop._end_scene(CAMERA, 1003.3)
+    assert api.opened == []
 
 
 def test_a_crossing_still_waiting_for_its_wash_when_the_video_ends_is_judged_not_lost():
@@ -476,3 +516,99 @@ def test_the_washer_keeps_their_number_at_the_sink_while_hidden_or_joined_by_som
     assert board.who("f-1", "Tap 1", 1010.0, keep="7") == "7"
     assert board.who("f-1", "Tap 1", 1010.0, keep="6") == "8"
     assert board.who("f-1", "Tap 2", 1010.0, keep="7") is None
+
+
+def test_a_crossing_takes_the_wash_tagged_with_its_number_and_never_one_tagged_with_another():
+    ledger = WashLedger()
+    ledger.publish(WashRecord("f-1", "cam-wash", "w-1", 995.0, station="Sink", started_at=990.0, person="8"))
+    ledger.publish(WashRecord("f-1", "cam-wash", "w-2", 996.0, ["palms"], station="Sink", started_at=992.0, person="7"))
+    stays = [Stay("Sink", 989.0, 997.0)]
+    # Stood at the tap through both washes: the number on the hands decides, not the overlap.
+    assert ledger.take("f-1", 1000.0, 30.0, stays, person="7").wash_id == "w-2"
+    assert ledger.take("f-1", 1000.0, 30.0, stays, person="9") is None
+    assert ledger.take("f-1", 1000.0, 30.0, stays, person="8").wash_id == "w-1"
+    # A wash not tagged is matched by the time at the tap as before.
+    ledger.publish(WashRecord("f-1", "cam-wash", "w-3", 997.0, station="Sink", started_at=993.0))
+    assert ledger.take("f-1", 1000.0, 30.0, stays, person="9").wash_id == "w-3"
+
+
+def test_a_wash_tagged_with_their_number_counts_even_if_the_door_camera_missed_them_at_the_sink():
+    loop, api, ledger = door_loop()
+    camera = {**CAMERA, "zones": [CLEAN, OTHER, SINK]}
+    ledger.publish(WashRecord("f-1", "cam-wash", "w-1", 999.5, station="Sink", started_at=995.0, person="7"))
+    walk(loop, HALLWAY, 999.0, 1.0, camera)
+    tracks = walk(loop, AT_CLEAN, 1000.0, 5.0, camera)
+    assert api.opened == [] and ledger.records[0].taken
+    assert tracks[0]["checks"][-1] == {"item": "door", "text": "Washed, Clean area door", "state": "ok"}
+
+
+def test_one_who_went_in_is_followed_no_more_and_their_id_on_someone_else_gets_a_new_number():
+    """The man who walked into the clean area and back out took his id to a washer: no mark, a new number for them."""
+    loop, api, ledger = door_loop()
+    camera = {**CAMERA, "zones": [CLEAN, OTHER, SINK]}
+    run(loop, camera, [(999.0, 1.0, {"7": HALLWAY}), (1000.0, 4.0, {"7": AT_CLEAN})])
+    assert [incident["track_id"] for incident in api.opened] == ["7"]
+    tracks = loop._doors(camera, FRAME, [person(AT_CLEAN, "7")], 1004.0)
+    assert tracks[0]["checks"][-1]["text"] == "Entered without washing"
+    # Out of every door again: the mark goes, and the tracker's 7 gets a plain number of its own.
+    run(loop, camera, [(1004.2, 1.2, {"7": HALLWAY})])
+    tracks = loop._doors(camera, FRAME, [person(AT_SINK, "7")], 1005.4)
+    new = tracks[0]["track_id"]
+    assert new.isdigit() and new != "7" and tracks[0]["checks"] == []
+    run(loop, camera, [(1005.6, 6.0, {"7": AT_SINK})])
+    assert loop.doors.standing(1011.6)[0][0] == new
+    # Their own wash, tagged with that number at the sink, is theirs through the clean area door.
+    ledger.publish(WashRecord("f-1", "cam-wash", "w-1", 1011.0, station="Sink", started_at=1006.0, person=new))
+    run(loop, camera, [(1011.6, 1.0, {"7": HALLWAY}), (1012.6, 5.0, {"7": AT_CLEAN})])
+    assert [incident["track_id"] for incident in api.opened] == ["7"] and ledger.records[0].taken
+    assert loop.doors.results[new]["text"] == "Washed, Clean area door"
+
+
+def test_the_recording_shows_a_violation_from_before_the_door_until_they_are_through_it():
+    loop, api, ledger = door_loop()
+    tracks = walk(loop, HALLWAY, 999.0, 1.0)
+    early = [{**track, "checks": []} for track in tracks]
+    at_door = walk(loop, AT_CLEAN, 1000.0, 1.0)
+    assert any(check["text"].endswith("checking wash") for check in at_door[0]["checks"])
+    walk(loop, AT_CLEAN, 1001.0, 5.0)
+    assert [incident["track_id"] for incident in api.opened] == ["7"]
+    assert [check["text"] for check in loop._settled(early, 999.5)[0]["checks"] if check["item"] == "door"] == ["Entered without washing"]
+    # Going through the door: the verdict in place of "checking", as long as their feet are in it.
+    assert loop.verdicts["7"][2] < loop.verdicts["7"][3] - 0.1
+    assert [check["text"] for check in loop._settled(at_door, loop.verdicts["7"][3] - 0.1)[0]["checks"] if check["item"] == "door"] == ["Entered without washing"]
+    # Frames after the verdict were drawn with it already.
+    assert loop._settled(early, 2000.0) == early
+    # The incident raised on them gets the clip of these frames.
+    assert loop.incident_of == {"7": "inc-1"}
+
+
+def test_one_coming_back_out_of_the_door_shows_no_verdict_from_their_first_step_out():
+    loop, api, ledger = door_loop()
+    camera = {**CAMERA, "zones": [CLEAN, OTHER, SINK]}
+    run(loop, camera, [(999.0, 1.0, {"7": HALLWAY}), (1000.0, 4.0, {"7": AT_CLEAN})])
+    assert loop._doors(camera, FRAME, [person(AT_CLEAN, "7")], 1004.0)[0]["checks"][-1]["text"] == "Entered without washing"
+    tracks = loop._doors(camera, FRAME, [person(HALLWAY, "7")], 1004.2)
+    assert [check for check in tracks[0]["checks"] if check["item"] == "door"] == []
+
+
+def test_the_recording_shows_a_new_number_s_verdict_only_from_the_sink_not_on_whoever_had_it_coming_out():
+    loop, api, ledger = door_loop()
+    camera = {**CAMERA, "zones": [CLEAN, OTHER, SINK]}
+    run(loop, camera, [(999.0, 1.0, {"7": HALLWAY}), (1000.0, 4.0, {"7": AT_CLEAN}), (1004.2, 1.2, {"7": HALLWAY})])
+    coming_out = loop._doors(camera, FRAME, [person(HALLWAY, "7")], 1005.4)
+    new = coming_out[0]["track_id"]
+    run(loop, camera, [(1005.6, 6.0, {"7": AT_SINK}), (1011.6, 1.0, {"7": HALLWAY}), (1012.6, 5.0, {"7": AT_CLEAN})])
+    assert loop.verdicts[new][0]["text"] == "Entered without washing"
+    assert [check for check in loop._settled(coming_out, 1005.4)[0]["checks"] if check["item"] == "door"] == []
+    walking = [{**coming_out[0], "checks": []}]
+    assert [check["text"] for check in loop._settled(walking, 1011.8)[0]["checks"]] == ["Entered without washing"]
+
+
+def test_the_recording_drops_checking_from_one_who_stepped_back_out_of_the_door():
+    loop, api, ledger = door_loop()
+    walk(loop, HALLWAY, 999.0, 1.0)
+    at_door = walk(loop, AT_CLEAN, 1000.0, 1.0)
+    assert any(check["text"].endswith("checking wash") for check in at_door[0]["checks"])
+    walk(loop, HALLWAY, 1001.0, 5.0)
+    assert api.opened == []
+    assert [check for check in loop._settled(at_door, 1000.8)[0]["checks"] if check["item"] == "door"] == []

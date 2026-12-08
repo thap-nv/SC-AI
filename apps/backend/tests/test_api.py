@@ -335,3 +335,19 @@ def test_recordings_list_the_segments_in_a_window_and_serve_them(monkeypatch):
         assert api.get(f"{url}/1767225000000_1767225060000", headers=headers).status_code == 404
         assert api.get(f"{url}/..%2Fsecret", headers=headers).status_code in (400, 404)
         assert api.get(url, params={"start": "2026-01-01T00:00:00Z", "end": "2026-01-01T00:01:00Z"}).status_code == 401
+
+
+def test_a_violation_clip_is_attached_by_the_worker_and_played_back(monkeypatch):
+    monkeypatch.setattr("app.routers.incidents.get_bytes", lambda key: b"mp4-bytes" if key.endswith("/clip.mp4") else None)
+    worker = {"X-Internal-Token": "test-internal"}
+    with client() as api:
+        headers = auth(api, "admin", "admin123")
+        incident = api.get("/api/incidents", headers=headers).json()["items"][0]
+        assert api.get(f"/api/incidents/{incident['id']}/clip", headers=headers).status_code == 404
+        # Only a key under the incident's own folder is taken.
+        assert api.post(f"/api/internal/incidents/{incident['id']}/clip", headers=worker, json={"object_key": "recordings/x.mp4"}).status_code == 400
+        attached = api.post(f"/api/internal/incidents/{incident['id']}/clip", headers=worker, json={"object_key": f"incidents/{incident['id']}/clip.mp4"})
+        assert attached.status_code == 200, attached.text
+        assert attached.json()["clip_uri"] == f"incidents/{incident['id']}/clip.mp4"
+        played = api.get(f"/api/incidents/{incident['id']}/clip", headers=headers)
+        assert played.status_code == 200 and played.content == b"mp4-bytes" and played.headers["content-type"] == "video/mp4"

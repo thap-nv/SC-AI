@@ -25,6 +25,14 @@ time at the tap, and a hidden stretch counts as still standing there. A person f
 first seen already standing at a tap while its wash ran, was hidden there all along: the wash is theirs, not
 that of whoever walked away from in front of them.
 
+The sink camera tags the hands with the door camera's number for the washer (see TapBoard), and the ledger
+keeps it. A crossing takes the wash tagged with its own number before any other, and never one tagged with
+someone else's: the stays above only decide washes not tagged.
+
+Whoever went through a door is followed no more. Once the crossing is judged, the id seen out of every door
+again for STAY_GAP_S is on someone else, or on them come back out: it loses the mark, and whoever it is on gets a
+number of their own, one the tracker will never give.
+
 A crossing through a door that needs a full wash and finds no wash of the person's is reported too: no wash
 is not a full wash. On the sample clips three people a play walked into the clean area without going near
 the sink and were let through. Through any other door, no wash is not checked. Nor is a wash that no door
@@ -54,6 +62,9 @@ STAY_GAP_S = 1.0
 # A person out of view keeps what is known of them this long: the tracker finds a hidden person again under
 # the same id for a few seconds.
 HIDDEN_KEEP_S = 10.0
+# Feet out of a door this long before the video ends still went through it. On the sample door clip the last washer
+# walked through the clean area door with his feet read out of it on every other frame, and out of it on the last 0.2 s.
+CUT_GRACE_S = 1.0
 # The washer's id sliding onto someone walking past, with no numbered hands in the sink to tell: the washer is found
 # again under a new id within this of the old id leaving the tap. On the sample clips that took 0.4-0.6 s. Hands
 # still carrying the washer's number tell it however long that takes.
@@ -77,6 +88,8 @@ class WashRecord:
     # The name of the sink camera's zone the hands were in, to match a door camera's floor zone of that name.
     station: str = ""
     started_at: float | None = None
+    # The door camera's number for the washer, as the sink camera tagged the hands, or None if not tagged.
+    person: str | None = None
 
     def overlap(self, stays: list["Stay"], any_station: bool) -> float:
         """Seconds the wash, with STATION_SLACK_S around it, overlaps the stays at its tap."""
@@ -131,12 +144,21 @@ class WashLedger:
             self.records.append(record)
 
     def take(
-        self, factory_id: str, crossed_at: float, window_s: float, stays: list[Stay] | None = None, any_station: bool = False, others: list[Stay] | None = None
+        self,
+        factory_id: str,
+        crossed_at: float,
+        window_s: float,
+        stays: list[Stay] | None = None,
+        any_station: bool = False,
+        others: list[Stay] | None = None,
+        person: str | None = None,
     ) -> WashRecord | None:
         """A wash not yet taken that ended before the crossing and no more than window_s before it.
 
-        Without stays, the oldest. With them, the one at a tap the person was still at when it ended that overlaps
-        most their time there, unless someone else was found hidden at that tap (others: everyone else's stays).
+        A wash whose hands carry the number of the person crossing is theirs, the last of them; one tagged with
+        another number is never theirs. Among washes not tagged: without stays, the oldest. With them, the one at a
+        tap the person was still at when it ended that overlaps most their time there, unless someone else was
+        found hidden at that tap (others: everyone else's stays).
         """
         with self.lock:
             found = [
@@ -144,6 +166,13 @@ class WashLedger:
                 for record in self.records
                 if not record.taken and record.factory_id == factory_id and 0 <= crossed_at - record.ended_at <= window_s
             ]
+            if person is not None:
+                theirs = [record for record in found if record.person == person]
+                if theirs:
+                    record = max(theirs, key=lambda item: item.ended_at)
+                    record.taken = True
+                    return record
+                found = [record for record in found if record.person is None]
             if stays is not None:
                 found = [
                     record
@@ -269,8 +298,13 @@ class DoorWatch:
         self.swapped: dict[str, str] = {}
         # When a person who crossed was first seen out of every door again, while their crossing waits.
         self.out_since: dict[str, float] = {}
-        # The door, track and frame of each person with their feet in a door, not yet through it.
-        self.stepping: dict[str, tuple[dict, dict, object]] = {}
+        # The door, track, frame and first time in it of each person with their feet in a door, not yet through it,
+        # and when their feet were last read out of it, or None while in it.
+        self.stepping: dict[str, tuple[dict, dict, object, float, float | None]] = {}
+        # People whose crossing was judged, seen out of every door again since: no longer the one who went in.
+        self.gone: set[str] = set()
+        # The tracker's id -> the new number of whoever it is on after the one it was on went through a door.
+        self.reborn: dict[str, str] = {}
 
     def swap(self, stations: dict[str, str | None], washing, now: float) -> None:
         """Gives the washer back their id when the tracker hands it to someone walking past.
@@ -381,7 +415,8 @@ class DoorWatch:
         if zone is None:
             self.in_room.add(track_id)
             self.dwell.pop(track_id, None)
-            self.stepping.pop(track_id, None)
+            if track_id in self.stepping and self.stepping[track_id][4] is None:
+                self.stepping[track_id] = (*self.stepping[track_id][:4], now)
             return None
         if track_id not in self.in_room:
             return None
@@ -389,7 +424,7 @@ class DoorWatch:
         if zone_id != zone["id"]:
             zone_id, since = zone["id"], now
         self.dwell[track_id] = (zone_id, since)
-        self.stepping[track_id] = (zone, track, frame)
+        self.stepping[track_id] = (zone, track, frame, since, None)
         if now - since < min_s:
             return None
         return self._cross(track_id, zone, since, track, frame)
@@ -403,27 +438,62 @@ class DoorWatch:
         self.pending.append(crossing)
         return crossing
 
-    def cut(self) -> list[Crossing]:
-        """The video ends: whoever has their feet in a door goes through it, and every crossing is judged now."""
-        for track_id, (zone, track, frame) in list(self.stepping.items()):
-            self._cross(track_id, zone, self.dwell.get(track_id, (zone["id"], 0.0))[1], track, frame)
+    def cut(self, now: float) -> list[Crossing]:
+        """The video ends: whoever has their feet in a door, or had them up to CUT_GRACE_S before, goes through it,
+        and every crossing is judged now."""
+        for track_id, (zone, track, frame, since, out_at) in list(self.stepping.items()):
+            if out_at is None or now - out_at <= CUT_GRACE_S:
+                self._cross(track_id, zone, since, track, frame)
         ready, self.pending = self.pending, []
         return ready
 
     def _stepped_back(self, track_id: str, zone: dict | None, now: float) -> None:
-        """Drops the crossing of one seen out of every door for STAY_GAP_S before it is judged: not a step in."""
+        """Drops the crossing of one seen out of every door for STAY_GAP_S before it is judged: not a step in.
+
+        Seen so after it was judged, they went in: whoever the id is on now is someone else, or the same person
+        come back out, and is told apart by retire.
+        """
         if zone is not None:
             self.out_since.pop(track_id, None)
             return
-        if not any(crossing.track_id == track_id for crossing in self.pending):
-            return
         if now - self.out_since.setdefault(track_id, now) < STAY_GAP_S:
+            return
+        if not any(crossing.track_id == track_id for crossing in self.pending):
+            self.out_since.pop(track_id, None)
+            self.gone.add(track_id)
             return
         self.pending = [crossing for crossing in self.pending if crossing.track_id != track_id]
         self.crossed.pop(track_id, None)
         self.results.pop(track_id, None)
         self.out_since.pop(track_id, None)
         self.in_room.add(track_id)
+
+    def came_out(self, track_id: str) -> bool:
+        """Judged at a door and now out of every door: back out of it, so their verdict is not shown again."""
+        return track_id in self.out_since and not any(crossing.track_id == track_id for crossing in self.pending)
+
+    def fresh(self, track_id: str) -> str:
+        """The number to know the tracker's id by: a new one once the person it was on went through a door."""
+        return self.reborn.get(track_id, track_id)
+
+    def retire(self, track_id: str, name: str, now: float, new: str) -> str:
+        """Stops following name, who went through a door, and knows whoever the tracker's id is on as new from now on.
+
+        On the sample clips the tracker moved the id of a man who walked into the clean area and back out onto
+        a washer walking up to the sink: the washer carried "Entered without washing" through their wash, and
+        the sink tagged their hands with the number of the man who went in.
+        """
+        known = self.fresh(track_id)
+        for seen in (self.dwell, self.crossed, self.results, self.stays, self.last_seen, self.out_since, self.stepping):
+            seen.pop(name, None)
+        self.in_room.discard(name)
+        self.gone.discard(name)
+        self.alias = {new: old for new, old in self.alias.items() if new != known and old != name}
+        self.swapped = {new: old for new, old in self.swapped.items() if new != known and old != name}
+        self.reborn[track_id] = new
+        self.in_room.add(new)
+        self.last_seen[new] = now
+        return new
 
     def at_sink(self, track_id: str, station: str | None, now: float) -> None:
         """The sink floor zone a person's feet are in, or None. Feet out of it for under STAY_GAP_S keep the stay going."""
@@ -486,6 +556,8 @@ class DoorWatch:
             self.swapped.clear()
             self.out_since.clear()
             self.stepping.clear()
+            self.gone.clear()
+            self.reborn.clear()
             return
         for track_id in live:
             self.last_seen[track_id] = now
@@ -494,6 +566,8 @@ class DoorWatch:
             for track_id in set(seen) - kept:
                 seen.pop(track_id, None)
         self.in_room &= kept
+        self.gone &= kept
+        self.reborn = {raw: new for raw, new in self.reborn.items() if new in self.last_seen}
         self.alias = {new: old for new, old in self.alias.items() if old in self.last_seen}
         self.swapped = {new: old for new, old in self.swapped.items() if old in self.last_seen}
 

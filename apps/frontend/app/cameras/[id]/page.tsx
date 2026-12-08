@@ -229,7 +229,7 @@ export default function CameraDetailPage() {
   const tracks = live?.tracks || [];
   const violations = tracks.filter((track) => verdict(track).chip === "Violation").length;
   // A fixed order, by id, so rows do not swap places every second as verdicts change. Vehicles go last.
-  const ordered = [...tracks].sort((a, b) => Number(a.class_name !== "person") - Number(b.class_name !== "person") || Number(a.track_id) - Number(b.track_id));
+  const ordered = [...tracks].sort((a, b) => Number(a.class_name !== "person") - Number(b.class_name !== "person") || a.track_id.localeCompare(b.track_id, undefined, { numeric: true }));
   const clock = now ? formatTime(now) : "";
   // Label, value, hover hint. Measured and target FPS share one entry so the row stays on one line on a laptop screen.
   const stats = [

@@ -48,6 +48,13 @@ VOTE_WINDOW = 3
 VOTES_NEEDED = 2
 # A stalled loop does not count as washing time.
 MAX_READ_GAP_S = 1.0
+# Hands missed for at most this long are still washing: the time goes to the step read when they are found
+# again. On the site's sink the palm detector lost the hands every other read while they rubbed the backs of the
+# fingers, and a 2 s step 4 was credited 1.2 s, short of the 1.5 s minimum.
+DROPOUT_S = 0.5
+# A read this sure of its step credits that step all the time, not its chance of it. Weighted, that same step 4 of
+# reads at 0.36-0.92 still came to 1.4 s, and crediting only reads above 0.5 in full 1.46 s.
+SURE_CHANCE = 0.3
 
 
 @dataclass
@@ -146,10 +153,14 @@ class WashTracker:
             # Seconds since the epoch: unique across worker restarts, so the backend never takes it for an earlier wash.
             wash = Wash(id=f"W{int(now) % 1000000}", started_at=now, last_seen_at=now, last_read_at=now)
             self.washes[zone_id] = wash
-        elapsed = min(max(0.0, now - wash.last_read_at), MAX_READ_GAP_S)
+        since = wash.last_seen_at if now - wash.last_seen_at <= DROPOUT_S else wash.last_read_at
+        elapsed = min(max(0.0, now - since), MAX_READ_GAP_S)
         wash.votes.append(step)
         wash.seen_s += elapsed
-        if chances is not None:
+        sure = max(chances.items(), key=lambda item: item[1]) if chances else None
+        if sure is not None and sure[1] >= SURE_CHANCE:
+            wash.step_s[sure[0]] = wash.step_s.get(sure[0], 0.0) + elapsed
+        elif chances is not None:
             for name, chance in chances.items():
                 wash.step_s[name] = wash.step_s.get(name, 0.0) + elapsed * chance
         else:
