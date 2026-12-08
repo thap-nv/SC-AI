@@ -7,6 +7,7 @@ from app.models import AIModel, AIModelDeployment, Camera, Factory, Incident, Op
 from app.security import hash_password
 from app.services import delete_camera_data
 from app.timeutils import FACTORY_TZ
+from app.validators import validate_extensions
 
 FACTORY_CODE = "factory-poc"
 FACTORY_NAME = "Factory POC"
@@ -38,6 +39,17 @@ GATE_VEHICLES = [
     ("61C24680", "Binh Duong Haulage", 365),
     ("29H55566", "Red River Logistics", -30),
 ]
+CANE_CAMERA = "CAM-CANE-01"
+# A placeholder for most of the frame. Redraw it on the uploaded video, round the table without its frame.
+CANE_TABLE = [[0.06, 0.06], [0.94, 0.06], [0.94, 0.94], [0.06, 0.94]]
+# name, event type, condition, severity, minimum duration, cooldown and grace in ms. The limits of the first two are
+# placeholders (RATE_LIMITS). A stone gets a short grace, or two specks a second apart would count as one that stayed.
+CANE_RULES = [
+    ("Roots and soil under the limit", "CANE_IMPURITY_HIGH", "CANE_IMPURITY_RATE", "MEDIUM", 2000, 30000, 1000),
+    ("Leaves and tops under the limit", "CANE_NONSUGAR_HIGH", "CANE_NONSUGAR_RATE", "MEDIUM", 2000, 30000, 1000),
+    ("No stones or metal", "CANE_FOREIGN_OBJECT", "CANE_FOREIGN_OBJECT", "CRITICAL", 400, 10000, 300),
+]
+CANE_MODEL = "cane-segmenter"
 # name, event type, condition, severity. Safety shoes are left out: they cannot be told apart on CCTV without a trained model.
 PPE_RULES = [
     ("Helmet required", "HELMET_VIOLATION", "HELMET_MISSING", "HIGH"),
@@ -71,6 +83,14 @@ MODELS = [
         "DEMO",
         "License plates at the gate, checked against the list of registered vehicles. DEMO mode scripts three trucks. "
         "REAL mode finds the plate with plate.onnx and reads it with plate_ocr.onnx. Without them every vehicle waits for the guard.",
+    ),
+    (
+        CANE_MODEL,
+        "v0.1",
+        "CANE_SEGMENTER",
+        "DEMO",
+        "Leaves, tops, roots, soil, stones and metal among the cane on a feeder table, as shares of the visible surface. "
+        "DEMO mode scripts the cane. REAL mode needs cane.onnx, trained on the site's own footage; without it nothing is measured.",
     ),
 ]
 
@@ -258,14 +278,29 @@ def _add_gate_camera(db: Session, factory: Factory) -> Camera:
     return camera
 
 
+def _add_cane_camera(db: Session, factory: Factory) -> Camera:
+    """One camera above the feeder table, looking straight down."""
+    camera = Camera(factory_id=factory.id, code=CANE_CAMERA, name="Cane Feeder Camera 01", area="Cane feeder table", stream_type="FILE", stream_url="", enabled=True, ai_fps=5)
+    db.add(camera)
+    db.flush()
+    zone = Zone(factory_id=factory.id, camera_id=camera.id, name="Feeder table", zone_type="CANE_TABLE", polygon=CANE_TABLE)
+    db.add(zone)
+    db.flush()
+    for name, event_type, condition, severity, duration_ms, cooldown_ms, grace_ms in CANE_RULES:
+        db.add(_rule(factory, camera, zone, name, event_type, condition, duration_ms, severity, validate_extensions(condition, {}), cooldown_ms, grace_ms))
+    db.flush()
+    return camera
+
+
 # model row, camera code, how to add it. Cameras that came after the first two, in the order they came.
 ADDED_CAMERAS = [
     (HANDWASH_MODEL, HANDWASH_CAMERA, _add_handwash_camera),
     (GATE_MODEL, GATE_CAMERA, _add_gate_camera),
+    (CANE_MODEL, CANE_CAMERA, _add_cane_camera),
 ]
 
 
-def _rule(factory, camera, zone, name, event_type, condition, duration_ms, severity, extensions: dict | None = None, cooldown_ms: int = 30000) -> Rule:
+def _rule(factory, camera, zone, name, event_type, condition, duration_ms, severity, extensions: dict | None = None, cooldown_ms: int = 30000, grace_ms: int = 1000) -> Rule:
     return Rule(
         factory_id=factory.id,
         camera_id=camera.id,
@@ -275,7 +310,7 @@ def _rule(factory, camera, zone, name, event_type, condition, duration_ms, sever
         condition_type=condition,
         min_duration_ms=duration_ms,
         cooldown_ms=cooldown_ms,
-        grace_ms=1000,
+        grace_ms=grace_ms,
         severity=severity,
         enabled=True,
         extensions=extensions or {},

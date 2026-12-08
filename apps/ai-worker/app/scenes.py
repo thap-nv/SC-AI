@@ -1,5 +1,7 @@
 """Scripted DEMO paths. People walk into the configured polygons so every rule can be shown."""
 
+import random
+
 from app.zone_engine import point_in_polygon, representative_point
 
 PERIOD_S = 36.0
@@ -97,8 +99,8 @@ def scripted_objects(zones: list[dict], now: float, hold_inside: bool) -> list[d
         if anchor is None:
             continue
         zone_type = zone.get("zone_type")
-        if zone_type == "HANDWASH_STATION":
-            # Seen from above the sink: the hands are scripted by scripted_wash, not as a person.
+        if zone_type in {"HANDWASH_STATION", "CANE_TABLE"}:
+            # Seen from above: the hands are scripted by scripted_wash, the cane by scripted_cane. Nobody walks in.
             continue
         if zone_type == "GATE_LANE":
             truck = scripted_truck(zone, now, hold_inside)
@@ -179,6 +181,43 @@ def scripted_truck(zone: dict, now: float, hold_inside: bool) -> dict | None:
         "standing": far == 0.0,
         "plate_box": (spot[0] - plate_w / 2, plate_y - plate_h / 2, spot[0] + plate_w / 2, plate_y + plate_h / 2),
     }
+
+
+# The feeder table runs clean for 15 s, carries a stone and a piece of metal in the next 15, then 13 s of trash.
+CANE_PERIOD_S = 45.0
+CANE_CROSS_S = 5.0
+
+
+def _cane_script() -> list[tuple[str, float, float, float, float]]:
+    """(class, second it enters at the top, x, width, height), sizes as shares of the table."""
+    dice = random.Random(4)
+    script = [("belt", start, dice.uniform(0.1, 0.9), 0.16, 0.03) for start in range(0, 45, 2)]
+    script += [("leaf", start, dice.uniform(0.1, 0.9), 0.10, 0.02) for start in (2, 7, 12, 19, 26)]
+    second = 30.0
+    while second < 43.0:
+        script.append(("leaf", second, dice.uniform(0.05, 0.95), 0.34, 0.06))
+        script.append(("top", second + 0.1, dice.uniform(0.05, 0.95), 0.10, 0.07))
+        script.append(("soil", second + 0.2, dice.uniform(0.05, 0.95), 0.14, 0.06))
+        script.append(("root", second + 0.3, dice.uniform(0.05, 0.95), 0.06, 0.06))
+        second += 0.5
+    # Last, so nothing covers them.
+    return script + [("stone", 17.0, 0.35, 0.05, 0.08), ("metal", 22.5, 0.65, 0.12, 0.03)]
+
+
+CANE_SCRIPT = _cane_script()
+
+
+def scripted_cane(now: float, hold_inside: bool) -> list[tuple[str, tuple[float, float, float, float]]]:
+    """What lies on the cane now, as (class, (x, y, width, height)) with x, y the centre, in shares of the table.
+
+    Simulate puts a stone in the middle.
+    """
+    things = []
+    for name, start, x, w, h in CANE_SCRIPT:
+        way = ((now - start) % CANE_PERIOD_S) / CANE_CROSS_S
+        if way <= 1.0 + h:
+            things.append((name, (x, way - h / 2, w, h)))
+    return things + ([("stone", (0.5, 0.5, 0.06, 0.09))] if hold_inside else [])
 
 
 # The six WHO hand-washing steps, in order.

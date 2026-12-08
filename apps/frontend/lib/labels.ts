@@ -9,6 +9,9 @@ export const EVENT_LABELS: Record<string, string> = {
   PEDESTRIAN_IN_FORKLIFT_ZONE: "Pedestrian in forklift lane",
   HANDWASH_INCOMPLETE: "Hand wash incomplete",
   VEHICLE_NOT_REGISTERED: "Vehicle not allowed in",
+  CANE_IMPURITY_HIGH: "Too many roots and soil",
+  CANE_NONSUGAR_HIGH: "Too many leaves and tops",
+  CANE_FOREIGN_OBJECT: "Stone or metal in the cane",
 };
 
 export const ZONE_LABELS: Record<string, string> = {
@@ -20,6 +23,7 @@ export const ZONE_LABELS: Record<string, string> = {
   PACKING_ZONE: "Packing zone",
   HANDWASH_STATION: "Hand-wash station",
   GATE_LANE: "Gate lane",
+  CANE_TABLE: "Cane feeder table",
 };
 
 export const STATUS_LABELS: Record<string, string> = {
@@ -42,6 +46,9 @@ export const CONDITION_LABELS: Record<string, string> = {
   MASK_MISSING: "Mask missing",
   HANDWASH_STEPS_MISSING: "WHO hand-washing steps missing",
   PLATE_NOT_ALLOWED: "Plate not on the list of valid vehicles",
+  CANE_IMPURITY_RATE: "Share of roots and soil over the limit",
+  CANE_NONSUGAR_RATE: "Share of leaves and tops over the limit",
+  CANE_FOREIGN_OBJECT: "Stone or metal on the feeder table",
 };
 
 const GATE_REASONS: Record<string, string> = { NOT_REGISTERED: "Not registered", EXPIRED: "Registration expired", BLOCKED: "Blocked" };

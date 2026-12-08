@@ -7,6 +7,7 @@ ZONE_TYPES = {
     "PACKING_ZONE",
     "HANDWASH_STATION",
     "GATE_LANE",
+    "CANE_TABLE",
 }
 EVENT_TYPES = {
     "HELMET_VIOLATION",
@@ -19,6 +20,9 @@ EVENT_TYPES = {
     "PEDESTRIAN_IN_FORKLIFT_ZONE",
     "HANDWASH_INCOMPLETE",
     "VEHICLE_NOT_REGISTERED",
+    "CANE_IMPURITY_HIGH",
+    "CANE_NONSUGAR_HIGH",
+    "CANE_FOREIGN_OBJECT",
 }
 CONDITION_TYPES = {
     "PERSON_INSIDE",
@@ -29,7 +33,13 @@ CONDITION_TYPES = {
     "MASK_MISSING",
     "HANDWASH_STEPS_MISSING",
     "PLATE_NOT_ALLOWED",
+    "CANE_IMPURITY_RATE",
+    "CANE_NONSUGAR_RATE",
+    "CANE_FOREIGN_OBJECT",
 }
+# The conditions with a limit, the highest share of the surface they allow, and what it is until somebody sets it.
+# Placeholders for the demo: each mill sets its own.
+RATE_LIMITS = {"CANE_IMPURITY_RATE": 0.05, "CANE_NONSUGAR_RATE": 0.15}
 SEVERITIES = {"LOW", "MEDIUM", "HIGH", "CRITICAL"}
 STREAM_TYPES = {"RTSP", "FILE"}
 STATUSES = {"NEW", "CONFIRMED", "FALSE_POSITIVE", "RESOLVED"}
@@ -39,6 +49,19 @@ REVIEW_TRANSITIONS = {
     "FALSE_POSITIVE": set(),
     "RESOLVED": set(),
 }
+
+
+def validate_extensions(condition_type: str, extensions: dict) -> dict:
+    """The settings only some conditions have: max_rate, from 0 to 1, on the two rate conditions."""
+    unknown = set(extensions) - ({"max_rate"} if condition_type in RATE_LIMITS else set())
+    if unknown:
+        raise ValueError(f"This rule has no setting {', '.join(sorted(unknown))}")
+    if condition_type not in RATE_LIMITS:
+        return {}
+    limit = extensions.get("max_rate", RATE_LIMITS[condition_type])
+    if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not 0 <= limit <= 1:
+        raise ValueError("The limit must be between 0 and 100%")
+    return {"max_rate": float(limit)}
 
 
 def validate_polygon(points: list[list[float]]) -> list[list[float]]:

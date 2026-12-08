@@ -44,6 +44,8 @@ export type Rule = {
   grace_ms: number;
   severity: string;
   enabled: boolean;
+  // max_rate, 0 to 1, on the two cane rate rules.
+  extensions?: { max_rate?: number };
 };
 
 export type Incident = {

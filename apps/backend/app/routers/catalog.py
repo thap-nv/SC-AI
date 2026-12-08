@@ -9,7 +9,7 @@ from app.models import Camera, Factory, GateEvent, Incident, Rule, User, Zone, A
 from app.schemas import CameraIn, CameraOut, CameraUpdate, FactoryOut, ModelOut, RuleIn, RuleOut, RuleUpdate, ZoneIn, ZoneOut, ZoneUpdate
 from app.services import camera_out, delete_camera_data, read_live, rule_out
 from app.storage import get_bytes, put_bytes
-from app.validators import CONDITION_TYPES, EVENT_TYPES, SEVERITIES, STREAM_TYPES, ZONE_TYPES, validate_polygon
+from app.validators import CONDITION_TYPES, EVENT_TYPES, SEVERITIES, STREAM_TYPES, ZONE_TYPES, validate_extensions, validate_polygon
 
 router = APIRouter(prefix="/api", tags=["configuration"])
 
@@ -167,6 +167,7 @@ def camera_live(camera_id: str, db: Session = Depends(get_db), _: User = Depends
         "tracks": live.get("tracks") or [],
         "zones": live.get("zones") or [],
         "gate": live.get("gate"),
+        "cane": live.get("cane"),
     }
 
 
@@ -282,6 +283,13 @@ def delete_zone(zone_id: str, db: Session = Depends(get_db), _: User = Depends(r
     return {"deleted": True}
 
 
+def _extensions(condition_type: str, extensions: dict) -> dict:
+    try:
+        return validate_extensions(condition_type, extensions)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @router.get("/rules", response_model=list[RuleOut])
 def list_rules(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     rules = db.query(Rule).options(joinedload(Rule.zone), joinedload(Rule.camera)).order_by(Rule.name).all()
@@ -293,6 +301,7 @@ def create_rule(body: RuleIn, db: Session = Depends(get_db), _: User = Depends(r
     _check(body.event_type, EVENT_TYPES, "event type")
     _check(body.condition_type, CONDITION_TYPES, "condition")
     _check(body.severity, SEVERITIES, "severity")
+    extensions = _extensions(body.condition_type, body.extensions)
     zone = db.query(Zone).options(joinedload(Zone.camera)).filter(Zone.id == body.zone_id).first()
     if zone is None:
         raise HTTPException(status_code=404, detail="Zone not found")
@@ -308,7 +317,7 @@ def create_rule(body: RuleIn, db: Session = Depends(get_db), _: User = Depends(r
         grace_ms=body.grace_ms,
         severity=body.severity,
         enabled=body.enabled,
-        extensions={},
+        extensions=extensions,
     )
     db.add(rule)
     db.commit()
@@ -328,6 +337,10 @@ def update_rule(rule_id: str, body: RuleUpdate, db: Session = Depends(get_db), _
         _check(data["condition_type"], CONDITION_TYPES, "condition")
     if "severity" in data and data["severity"] is not None:
         _check(data["severity"], SEVERITIES, "severity")
+    condition = data.get("condition_type") or rule.condition_type
+    # Merged into what the rule has, so a change of one setting keeps the others. Another condition starts anew.
+    kept = (rule.extensions or {}) if condition == rule.condition_type else {}
+    data["extensions"] = _extensions(condition, {**kept, **(data.get("extensions") or {})})
     for field, value in data.items():
         setattr(rule, field, value)
     db.commit()

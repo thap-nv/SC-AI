@@ -110,6 +110,7 @@ class RuleIn(BaseModel):
     grace_ms: int = Field(default=1000, ge=0, le=60000)
     severity: str
     enabled: bool = True
+    extensions: dict = {}
 
 
 class RuleUpdate(BaseModel):
@@ -121,6 +122,7 @@ class RuleUpdate(BaseModel):
     grace_ms: int | None = Field(default=None, ge=0, le=60000)
     severity: str | None = None
     enabled: bool | None = None
+    extensions: dict | None = None
 
 
 class RuleOut(BaseModel):
@@ -229,6 +231,8 @@ class HeartbeatIn(BaseModel):
     zones: list[dict] = []
     # The vehicles at the gate now, and whether the plate models are installed.
     gate: dict | None = None
+    # The shares measured on the feeder table now, and whether the model is installed.
+    cane: dict | None = None
 
 
 class VehicleIn(BaseModel):

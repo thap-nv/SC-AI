@@ -10,7 +10,7 @@ from app.seed import seed
 from app.services import delete_camera_data
 
 # Cameras that came after the first two, with the model row that marks each as added.
-ADDED = {"CAM-HANDWASH-01": "handwash-detector", "CAM-GATE-01": "plate-reader"}
+ADDED = {"CAM-HANDWASH-01": "handwash-detector", "CAM-GATE-01": "plate-reader", "CAM-CANE-01": "cane-segmenter"}
 PPE_CONDITIONS = {"HELMET_MISSING", "CLOTHING_MISSING", "MASK_MISSING"}
 SQUARE = [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]
 
@@ -130,7 +130,7 @@ def _seeded_before(db, codes):
     db.commit()
 
 
-@pytest.mark.parametrize("new", [["CAM-GATE-01"], ["CAM-HANDWASH-01", "CAM-GATE-01"]], ids=["before the gate", "before the hand wash"])
+@pytest.mark.parametrize("new", [["CAM-CANE-01"], ["CAM-GATE-01", "CAM-CANE-01"], ["CAM-HANDWASH-01", "CAM-GATE-01", "CAM-CANE-01"]], ids=["before the cane", "before the gate", "before the hand wash"])
 def test_an_older_database_gets_the_new_cameras_once(new):
     db = _session()
     _seeded_before(db, new)
@@ -159,4 +159,18 @@ def test_the_gate_camera_waits_three_seconds_and_reports_a_plate_once_in_two_min
     camera = db.query(Camera).filter(Camera.code == "CAM-GATE-01").one()
     assert (camera.ai_fps, camera.zones[0].zone_type) == (10, "GATE_LANE")
     assert [(rule.condition_type, rule.event_type, rule.severity, rule.min_duration_ms, rule.cooldown_ms) for rule in camera.rules] == [("PLATE_NOT_ALLOWED", "VEHICLE_NOT_REGISTERED", "HIGH", 3000, 120000)]
+    db.close()
+
+
+def test_the_cane_camera_has_two_limits_and_a_quick_rule_for_stones_and_metal():
+    db = _session()
+    seed(db)
+    camera = db.query(Camera).filter(Camera.code == "CAM-CANE-01").one()
+    assert (camera.ai_fps, camera.zones[0].zone_type) == (5, "CANE_TABLE")
+    rules = {rule.condition_type: (rule.event_type, rule.severity, rule.min_duration_ms, rule.cooldown_ms, rule.extensions) for rule in camera.rules}
+    assert rules == {
+        "CANE_IMPURITY_RATE": ("CANE_IMPURITY_HIGH", "MEDIUM", 2000, 30000, {"max_rate": 0.05}),
+        "CANE_NONSUGAR_RATE": ("CANE_NONSUGAR_HIGH", "MEDIUM", 2000, 30000, {"max_rate": 0.15}),
+        "CANE_FOREIGN_OBJECT": ("CANE_FOREIGN_OBJECT", "CRITICAL", 400, 10000, {}),
+    }
     db.close()

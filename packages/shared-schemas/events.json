@@ -24,7 +24,8 @@
     "PRODUCTION_ZONE",
     "PACKING_ZONE",
     "HANDWASH_STATION",
-    "GATE_LANE"
+    "GATE_LANE",
+    "CANE_TABLE"
   ],
   "event_types": [
     "HELMET_VIOLATION",
@@ -36,7 +37,10 @@
     "MACHINE_DANGER_ZONE_INTRUSION",
     "PEDESTRIAN_IN_FORKLIFT_ZONE",
     "HANDWASH_INCOMPLETE",
-    "VEHICLE_NOT_REGISTERED"
+    "VEHICLE_NOT_REGISTERED",
+    "CANE_IMPURITY_HIGH",
+    "CANE_NONSUGAR_HIGH",
+    "CANE_FOREIGN_OBJECT"
   ],
   "condition_types": [
     "PERSON_INSIDE",
@@ -46,7 +50,20 @@
     "SHOES_MISSING",
     "MASK_MISSING",
     "HANDWASH_STEPS_MISSING",
-    "PLATE_NOT_ALLOWED"
+    "PLATE_NOT_ALLOWED",
+    "CANE_IMPURITY_RATE",
+    "CANE_NONSUGAR_RATE",
+    "CANE_FOREIGN_OBJECT"
+  ],
+  "cane_classes": [
+    "belt",
+    "cane",
+    "leaf",
+    "top",
+    "root",
+    "soil",
+    "stone",
+    "metal"
   ],
   "gate_results": [
     "MATCHED",

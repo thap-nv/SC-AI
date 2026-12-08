@@ -18,6 +18,13 @@ PPE_CONDITIONS = {
     "MASK_MISSING": "mask",
 }
 
+# What cane.onnx tells apart on a feeder table, in the order of its class ids.
+CANE_CLASSES = ("belt", "cane", "leaf", "top", "root", "soil", "stone", "metal")
+# Each rate condition on a feeder table, and the share of the surface it limits.
+CANE_RATES = {"CANE_IMPURITY_RATE": "impurity", "CANE_NONSUGAR_RATE": "nonsugar"}
+# What may never be among the cane.
+CANE_FOREIGN = ("stone", "metal")
+
 
 @dataclass
 class Observation:
@@ -32,6 +39,10 @@ class Observation:
     vehicle_type: str = ""
     # A person seen within a vehicle, such as its driver. The vehicle answers for them.
     in_vehicle: bool = False
+    # For a feeder table (class_name cane): the shares measured there, and 1 or 0 for a stone or metal in view.
+    # A share not known yet is left out and meets no rule.
+    zone_id: str = ""
+    measures: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -44,6 +55,8 @@ class RuleConfig:
     min_duration_s: float
     cooldown_s: float
     grace_s: float
+    # The highest share a rate rule allows, from 0 to 1.
+    limit: float | None = None
 
 
 @dataclass
@@ -79,6 +92,11 @@ class RuleEngine:
     def condition_met(self, rule: RuleConfig, obs: Observation) -> bool:
         if not obs.inside:
             return False
+        if rule.condition_type in CANE_RATES:
+            share = obs.measures.get(CANE_RATES[rule.condition_type])
+            return share is not None and rule.limit is not None and share > rule.limit
+        if rule.condition_type == "CANE_FOREIGN_OBJECT":
+            return any(obs.measures.get(kind, 0.0) > 0 for kind in CANE_FOREIGN)
         if rule.condition_type == "VEHICLE_INSIDE":
             return obs.class_name == "vehicle" and bool(obs.vehicle_type) and obs.vehicle_type not in ALLOWED_VEHICLES
         if obs.class_name != "person":
@@ -163,7 +181,7 @@ class RuleEngine:
             state.last_true_at = obs.timestamp
             state.last_bbox = obs.bbox
             state.last_confidence = obs.confidence
-        if state.phase == "pending" and obs.timestamp - state.started_at >= rule.min_duration_s:
+        if state.phase == "pending" and obs.timestamp - state.started_at >= rule.min_duration_s - 1e-6:
             state.phase = "open"
             return [
                 Action(

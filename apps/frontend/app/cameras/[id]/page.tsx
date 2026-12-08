@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useApp } from "@/components/providers";
+import CaneCard, { CANE_CONDITIONS, CaneLive } from "@/components/cane-card";
 import GateCard, { GateLive } from "@/components/gate-card";
 import Shell from "@/components/shell";
 import { Badge, Checkbox, Drawer, ErrorText, GhostButton, Notice, OutlineButton, PrimaryButton, RecDot, SeverityTag, StatusPill, Switch } from "@/components/ui";
@@ -51,11 +52,13 @@ type Live = {
   tracks: Track[];
   zones?: ZoneState[];
   gate?: GateLive | null;
+  cane?: CaneLive | null;
 };
 
 // What "Simulate an incident" puts in front of the camera in DEMO mode, by rule.
 const SIMULATIONS: Record<string, string> = {
   PLATE_NOT_ALLOWED: "an unregistered truck will stop at the gate",
+  CANE_FOREIGN_OBJECT: "a stone will lie on the feeder table",
   HANDWASH_STEPS_MISSING: "someone will wash their hands with only one step",
 };
 
@@ -108,6 +111,9 @@ export default function CameraDetailPage() {
     if (camera) setFpsDraft(camera.ai_fps);
   }, [camera?.id, camera?.ai_fps]);
   const active = rules.filter((rule) => rule.enabled).map((rule) => rule.condition_type);
+  const watchesCane = active.some((condition) => CANE_CONDITIONS.includes(condition));
+  // The worker looks for nobody on a camera with only cane rules, so a list of people would always be empty.
+  const onlyCane = active.length > 0 && active.every((condition) => CANE_CONDITIONS.includes(condition));
   const canReview = role === "ADMIN" || role === "SAFETY_MANAGER";
   const admin = role === "ADMIN";
 
@@ -361,7 +367,8 @@ export default function CameraDetailPage() {
         <div className="relative min-w-0 xl:min-h-[420px]">
           <div className="flex flex-col gap-4 xl:absolute xl:inset-0 xl:overflow-y-auto">
             {active.includes("PLATE_NOT_ALLOWED") ? <GateCard cameraId={params.id} gate={live?.gate} /> : null}
-            <section className="panel-dark flex shrink-0 flex-col gap-3 p-4 xl:min-h-[200px] xl:flex-1 xl:shrink">
+            {watchesCane ? <CaneCard cane={live?.cane} rules={rules} zoneNames={Object.fromEntries(rules.map((rule) => [rule.zone_id, rule.zone_name || ""]))} /> : null}
+            {onlyCane ? null : <section className="panel-dark flex shrink-0 flex-col gap-3 p-4 xl:min-h-[200px] xl:flex-1 xl:shrink">
               <div className="relative flex items-baseline gap-2.5">
                 <h2 className="flex-1 text-[15px] font-semibold text-fog-50">People and vehicles</h2>
                 <span className="font-display text-2xl font-bold leading-none text-white">{tracks.length}</span>
@@ -398,7 +405,7 @@ export default function CameraDetailPage() {
               <p className="relative font-mono text-[11px] leading-relaxed text-fog-500">
                 {camera?.enabled === false ? "Camera disabled — detections are from the last frame received." : `Latest frame · ${clock} · ${violations} ${violations === 1 ? "violation" : "violations"}`}
               </p>
-            </section>
+            </section>}
 
             {live?.zones?.length ? (
               <section className="panel shrink-0 px-4 py-3.5">

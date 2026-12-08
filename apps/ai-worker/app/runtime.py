@@ -11,6 +11,7 @@ import numpy as np
 
 from app.alignment import ViewAligner, ZoneView
 from app.api_client import ApiClient
+from app.cane import CANE_CONDITIONS, CaneMonitor, CaneState, NoCaneSegmenter, build_cane_segmenter, cane_tracks
 from app.config import Settings
 from app.detectors import (
     PPE_ITEMS,
@@ -33,7 +34,7 @@ from app.handpose import build_hand_pose
 from app.handwash import HANDWASH_CONDITION, STEP_NAMES, Wash, WashTracker, checked_parts, missing_steps, wash_checks
 from app.logging_utils import event
 from app.metrics import camera_fps, camera_up, detections_total, dropped_frames, frames_processed, incidents_created, inference_latency
-from app.rule_engine import ALLOWED_VEHICLES, PPE_CONDITIONS, Observation, RuleConfig, RuleEngine
+from app.rule_engine import ALLOWED_VEHICLES, CANE_RATES, PPE_CONDITIONS, Observation, RuleConfig, RuleEngine
 from app.sources import FrameSource
 from app.storage import ObjectStore
 from app.tracker import PersonTracker
@@ -52,6 +53,9 @@ IN_VEHICLE_SHARE = 0.6
 # Rules that ask who is in a zone. Forklifts are looked for on their cameras: a vehicle rule needs to know a
 # forklift is not a truck, and a person rule would count the driver of an unseen forklift as someone walking in.
 PRESENCE_CONDITIONS = {"PERSON_INSIDE", "VEHICLE_INSIDE"}
+# Rules that have no use for people or vehicles. The gate does: a vehicle starts a visit before its plate is read.
+NO_PEOPLE_CONDITIONS = {HANDWASH_CONDITION} | CANE_CONDITIONS
+CANE_EVENTS = {"CANE_IMPURITY_HIGH", "CANE_NONSUGAR_HIGH", "CANE_FOREIGN_OBJECT"}
 # Hand joints are found again this often while a wash is in view: the overlay is drawn at most 10 times a second.
 # About 16 ms each on the sink area.
 HAND_POSE_EVERY_S = 0.1
@@ -87,6 +91,7 @@ def rule_config(rule: dict) -> RuleConfig:
         min_duration_s=float(rule["min_duration_ms"]) / 1000.0,
         cooldown_s=float(rule["cooldown_ms"]) / 1000.0,
         grace_s=float(rule["grace_ms"]) / 1000.0,
+        limit=(rule.get("extensions") or {}).get("max_rate"),
     )
 
 
@@ -208,6 +213,11 @@ class CameraLoop:
         self.gate_reader = None
         self.gate_read_at = float("-inf")
         self.gate = GateTracker()
+        # Loaded on first use: only a camera with a feeder-table rule looks at cane.
+        self.cane_segmenter = None
+        self.cane = CaneMonitor(min_object_px=settings.cane_min_object_px)
+        # The feeder tables on the last frame, for the overlay and the camera page.
+        self.cane_states: list[CaneState] = []
 
     def _load_models(self):
         try:
@@ -253,6 +263,16 @@ class CameraLoop:
             log.warning("plate.onnx or plate_ocr.onnx not found; every vehicle at the gate waits for the guard", extra={"camera_id": self.camera_id})
         return reader
 
+    def _load_cane_segmenter(self):
+        try:
+            segmenter = build_cane_segmenter(self.settings.ai_mode, self.settings.model_path, self.settings.ai_device, self.settings.ai_threads)
+        except Exception:
+            log.exception("cane model failed; the feeder table is not measured", extra={"camera_id": self.camera_id})
+            return NoCaneSegmenter()
+        if isinstance(segmenter, NoCaneSegmenter):
+            log.warning("cane.onnx not found; the feeder table is not measured", extra={"camera_id": self.camera_id})
+        return segmenter
+
     def close(self) -> None:
         self.source.close()
         self.api.http.close()
@@ -272,6 +292,7 @@ class CameraLoop:
                 self._end_scene(camera, time.time())
                 self.washes.forget(set())
                 self.gate.forget(set())
+                self._forget_cane()
                 self._heartbeat(camera, "DISABLED", [], 0, 0)
                 self.stop.wait(2)
                 continue
@@ -327,6 +348,7 @@ class CameraLoop:
             self.washes.forget(set())
             # A vehicle already read stays in line to be reported once frames come back.
             self.gate.end_gone(time.time())
+            self._forget_cane()
             self._heartbeat(camera, "OFFLINE", [], 0, 0)
             return
         fps_setting = max(1, int(camera.get("ai_fps") or self.settings.default_ai_fps))
@@ -342,11 +364,11 @@ class CameraLoop:
         infer_started = time.perf_counter()
         views = self.aligner.update(frame, camera.get("zones") or [], now, multi_view=bool(camera.get("multi_view")))
         camera = {**camera, "zones": [place_zone(zone, views.get(zone["id"])) for zone in camera.get("zones") or []]}
-        # A camera whose rules are all hand-wash rules has no use for people or vehicles: skipping them saves
+        # A camera whose rules are all about hands or cane has no use for people or vehicles: skipping them saves
         # about 18 ms a frame and keeps a box round the whole person off the sink view.
         conditions = {rule["condition_type"] for rule in camera.get("rules") or [] if rule.get("enabled")}
-        hands_only = conditions == {HANDWASH_CONDITION}
-        detections = [] if hands_only else self.detector.detect(frame, camera.get("zones") or [], now, hold)
+        no_people = bool(conditions) and conditions <= NO_PEOPLE_CONDITIONS
+        detections = [] if no_people else self.detector.detect(frame, camera.get("zones") or [], now, hold)
         if conditions & PRESENCE_CONDITIONS:
             if self.forklifts is None:
                 self.forklifts = self._load_forklifts()
@@ -354,6 +376,7 @@ class CameraLoop:
         tracks = self.tracker.update(detections)
         enriched = self._enrich(frame, camera, detections, tracks, now) + self._handwash(frame, camera, now, hold, rewound)
         plates = self._gate(frame, camera, enriched, now, hold, rewound)
+        cane = self._cane(frame, camera, now, hold, rewound)
         if rewound:
             # Set after the washes and gate visits cut off at the end of the first play are reported, which count as
             # that play's.
@@ -364,14 +387,14 @@ class CameraLoop:
         detections_total.labels(camera_id=camera["id"]).inc(len(detections))
         self.frames += 1
         self.frame_times.append(now)
-        self._apply_rules(camera, frame, enriched, now)
+        self._apply_rules(camera, frame, enriched + cane, now)
         camera_up.labels(camera_id=camera["id"]).set(1)
         achieved = self._achieved_fps()
         camera_fps.labels(camera_id=camera["id"]).set(achieved)
         self._maybe_store_preview(
             camera["id"],
             frame,
-            lambda: annotate(frame, camera.get("zones") or [], enriched, plates=plates),
+            lambda: annotate(frame, camera.get("zones") or [], enriched, plates=plates, canes=self.cane_states),
             fps_setting,
         )
         self._heartbeat(camera, "AI_PROCESSING", enriched, latency * 1000.0, achieved, source_state)
@@ -619,6 +642,58 @@ class CameraLoop:
             ],
         }
 
+    def _cane(self, frame, camera: dict, now: float, hold: bool, restarted: bool = False) -> list[dict]:
+        """Measures each zone with a feeder-table rule. Returns its tracks for the rule engine, three a zone.
+
+        restarted is an uploaded video starting over: the window would mix the end of the clip with its start.
+        """
+        watched = {rule["zone_id"] for rule in camera.get("rules") or [] if rule.get("enabled") and rule["condition_type"] in CANE_CONDITIONS}
+        self.cane.forget(set() if restarted else watched)
+        self.cane_states = []
+        if not watched:
+            return []
+        if self.cane_segmenter is None:
+            self.cane_segmenter = self._load_cane_segmenter()
+        height, width = frame.shape[:2]
+        tracks = []
+        for zone in camera.get("zones") or []:
+            if zone["id"] not in watched:
+                continue
+            class_map = self.cane_segmenter.segment(frame, zone, now, hold)
+            if class_map is None:
+                # A paused zone measures nothing, and starts afresh when it is back in view.
+                self.cane.forget(set(self.cane.windows) - {zone["id"]})
+                continue
+            state = self.cane.observe(zone["id"], class_map, now)
+            self.cane_states.append(state)
+            tracks.extend(cane_tracks(state, width, height))
+        return tracks
+
+    def _forget_cane(self) -> None:
+        self.cane.forget(set())
+        self.cane_states = []
+
+    def _cane_live(self, camera: dict) -> dict | None:
+        """What the camera page shows of the feeder table, or None on a camera without a rule for one."""
+        if self.cane_segmenter is None or not any(rule.get("enabled") and rule["condition_type"] in CANE_CONDITIONS for rule in camera.get("rules") or []):
+            return None
+        rounded = lambda shares: None if shares is None else {name: round(share, 4) for name, share in shares.items()}  # noqa: E731
+        return {
+            "ready": self.cane_segmenter.ready,
+            "zones": [
+                {"zone_id": state.zone_id, "material": round(state.material, 3), "rates": rounded(state.rates), "shares": rounded(state.shares), "objects": sorted(state.objects)}
+                for state in self.cane_states
+            ],
+        }
+
+    def _cane_note(self, action, rule: RuleConfig, tracks: dict[str, dict]) -> str:
+        """The line on the snapshot: what was found, or the share and its limit."""
+        measures = tracks[action.track_id]["measures"]
+        if rule.condition_type in CANE_RATES:
+            name = {"impurity": "Roots and soil", "nonsugar": "Leaves and tops"}[CANE_RATES[rule.condition_type]]
+            return f"{name}: {100 * measures[CANE_RATES[rule.condition_type]]:.1f}% of the visible surface, limit {100 * rule.limit:.1f}%"
+        return f"{', '.join(kind.capitalize() for kind, seen in measures.items() if seen)} on the feeder table"
+
     def _vehicle_type(self, frame, track: dict, hint: dict | None, now: float) -> str:
         """Read twice a second; the most common of the last reads. The first read counts at once."""
         seen = self.vehicle_seen.get(track["track_id"])
@@ -676,15 +751,16 @@ class CameraLoop:
         zones = {zone["id"]: zone for zone in camera.get("zones") or []}
         visible: set[str] = set()
         actions = []
+        cane = {track["track_id"]: track for track in tracks if track["class_name"] == "cane"}
         for track in tracks:
-            if track["class_name"] not in ("person", "vehicle"):
+            if track["class_name"] not in ("person", "vehicle", "cane"):
                 continue
             visible.add(track["track_id"])
             for rule in rules:
                 zone = zones.get(rule["zone_id"])
                 if zone is None:
                     continue
-                inside = bbox_foot_in_polygon(zone.get("polygon"), track["bbox_norm"])
+                inside = track["zone_id"] == rule["zone_id"] if track["class_name"] == "cane" else bbox_foot_in_polygon(zone.get("polygon"), track["bbox_norm"])
                 item = PPE_CONDITIONS.get(rule["condition_type"])
                 confidence = track["ppe_scores"].get(item) if item else track["confidence"]
                 actions.extend(
@@ -700,6 +776,8 @@ class CameraLoop:
                             class_name=track["class_name"],
                             vehicle_type=track.get("vehicle_type") or "",
                             in_vehicle=bool(track.get("in_vehicle")),
+                            zone_id=track.get("zone_id") or "",
+                            measures=track.get("measures") or {},
                         ),
                     )
                 )
@@ -713,12 +791,18 @@ class CameraLoop:
             if action.kind == "open":
                 if self._carry_on(camera, action, configs[action.rule_id].cooldown_s, now, visible):
                     continue
+                if action.track_id in cane:
+                    # A feeder table's tracks keep their ids from one play to the next, so the engine's own cooldown
+                    # holds. By rule, as below, a stone would keep the metal after it quiet.
+                    note = self._cane_note(action, configs[action.rule_id], cane)
+                    self._open(camera, frame, action, annotated_frame=annotate(frame, camera.get("zones") or [], [], note=note, canes=self.cane_states))
+                    continue
                 quiet = self._quiet_until(camera, action.rule_id, configs[action.rule_id].cooldown_s, now)
                 if quiet is not None:
                     self.engine.force_cooldown(action.rule_id, action.track_id, quiet)
                     continue
                 if annotated is None:
-                    annotated = annotate(frame, camera.get("zones") or [], tracks)
+                    annotated = annotate(frame, camera.get("zones") or [], [track for track in tracks if track["class_name"] != "cane"])
                 self._open(camera, frame, action, annotated_frame=annotated)
             elif action.kind == "close" and action.incident_id:
                 self._remember(action.rule_id, action.incident_id, action.track_id, action.bbox, now)
@@ -777,7 +861,13 @@ class CameraLoop:
         self.recent_incidents[rule_id] = kept + [{"incident_id": incident_id, "track_id": track_id, "bbox": bbox, "seen_at": now}]
 
     def _open(self, camera: dict, frame, action, annotated_frame) -> None:
-        use_ppe = action.event_type in PPE_EVENTS
+        model_name, model_version = self.person_name, self.person_version
+        if action.event_type in PPE_EVENTS:
+            model_name, model_version = self.ppe_name, self.ppe_version
+        elif action.event_type in VEHICLE_EVENTS:
+            model_name, model_version = self.vehicle_typer.name, self.vehicle_typer.version
+        elif action.event_type in CANE_EVENTS and self.cane_segmenter is not None:
+            model_name, model_version = self.cane_segmenter.name, self.cane_segmenter.version
         snapshot = jpeg_bytes(annotated_frame)
         crop = crop_of(frame, [action.bbox[0] * frame.shape[1], action.bbox[1] * frame.shape[0], action.bbox[2] * frame.shape[1], action.bbox[3] * frame.shape[0]])
         payload = {
@@ -790,8 +880,8 @@ class CameraLoop:
             "track_id": action.track_id,
             "confidence": round(float(action.confidence), 4),
             "started_at": iso(action.started_at),
-            "model_name": self.ppe_name if use_ppe else self.vehicle_typer.name if action.event_type in VEHICLE_EVENTS else self.person_name,
-            "model_version": self.ppe_version if use_ppe else self.vehicle_typer.version if action.event_type in VEHICLE_EVENTS else self.person_version,
+            "model_name": model_name,
+            "model_version": model_version,
             "ai_mode": self.settings.ai_mode.upper(),
             "snapshot_base64": base64.b64encode(snapshot).decode("ascii"),
             "crop_base64": base64.b64encode(jpeg_bytes(crop, 80)).decode("ascii") if crop is not None and crop.size else None,
@@ -866,6 +956,7 @@ class CameraLoop:
                 if "view_state" in zone
             ],
             "gate": self._gate_live(camera),
+            "cane": self._cane_live(camera),
         }
         try:
             self.api.heartbeat(camera["id"], payload)

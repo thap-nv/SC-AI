@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     handwash_gap_s: float = 1.5
     # How often the plate at the gate is read. Finding and reading it takes about 50 ms on 2 threads.
     gate_interval_s: float = 0.2
+    # A stone or piece of metal on the feeder table smaller than this, in pixels of the 1280x720 frame, is noise.
+    cane_min_object_px: int = 150
 
 
 @lru_cache

@@ -7,7 +7,7 @@ import { ErrorText, SeverityTag, Switch } from "@/components/ui";
 import { api, getUser, Rule, Zone } from "@/lib/api";
 import { CONDITION_LABELS, eventLabel, ZONE_LABELS } from "@/lib/labels";
 
-type Template = { label: string; event_type: string; condition_type: string; severity: string; min_duration_s: number; cooldown_s?: number };
+type Template = { label: string; event_type: string; condition_type: string; severity: string; min_duration_s: number; cooldown_s?: number; grace_ms?: number; limit_pct?: number };
 
 const TEMPLATES: Template[] = [
   { label: "Helmet required", event_type: "HELMET_VIOLATION", condition_type: "HELMET_MISSING", severity: "HIGH", min_duration_s: 2 },
@@ -19,7 +19,23 @@ const TEMPLATES: Template[] = [
   { label: "Forklift lane", event_type: "PEDESTRIAN_IN_FORKLIFT_ZONE", condition_type: "PERSON_INSIDE", severity: "CRITICAL", min_duration_s: 1 },
   { label: "WHO 6-step hand washing", event_type: "HANDWASH_INCOMPLETE", condition_type: "HANDWASH_STEPS_MISSING", severity: "MEDIUM", min_duration_s: 1.5 },
   { label: "Registered vehicles only", event_type: "VEHICLE_NOT_REGISTERED", condition_type: "PLATE_NOT_ALLOWED", severity: "HIGH", min_duration_s: 3, cooldown_s: 120 },
+  { label: "Roots and soil under a limit", event_type: "CANE_IMPURITY_HIGH", condition_type: "CANE_IMPURITY_RATE", severity: "MEDIUM", min_duration_s: 2, limit_pct: 5 },
+  { label: "Leaves and tops under a limit", event_type: "CANE_NONSUGAR_HIGH", condition_type: "CANE_NONSUGAR_RATE", severity: "MEDIUM", min_duration_s: 2, limit_pct: 15 },
+  { label: "No stones or metal in the cane", event_type: "CANE_FOREIGN_OBJECT", condition_type: "CANE_FOREIGN_OBJECT", severity: "CRITICAL", min_duration_s: 0.4, cooldown_s: 10, grace_ms: 300 },
 ];
+
+const RATE_CONDITIONS = ["CANE_IMPURITY_RATE", "CANE_NONSUGAR_RATE"];
+
+// "2s · cd 30s", and the limit of a rate rule.
+function timing(rule: Rule) {
+  const limit = rule.extensions?.max_rate;
+  return `${limit === undefined ? "" : `max ${toPercent(limit)}% · `}${rule.min_duration_ms / 1000}s · cd ${rule.cooldown_ms / 1000}s`;
+}
+
+// 0.07 * 100 is 7.000000000000001.
+function toPercent(rate: number) {
+  return Math.round(rate * 10000) / 100;
+}
 
 export default function RulesPage() {
   const { toast } = useApp();
@@ -30,6 +46,7 @@ export default function RulesPage() {
   const [name, setName] = useState(TEMPLATES[0].label);
   const [seconds, setSeconds] = useState(2);
   const [cooldown, setCooldown] = useState(30);
+  const [limit, setLimit] = useState(5);
   const [error, setError] = useState("");
   const [admin, setAdmin] = useState(false);
   // The rule the form is changing, or null while it makes a new one.
@@ -38,6 +55,7 @@ export default function RulesPage() {
   useEffect(() => setAdmin(getUser()?.role === "ADMIN"), []);
   const chosen = TEMPLATES.find((item) => item.label === template) || TEMPLATES[0];
   const condition = editing ? editing.condition_type : chosen.condition_type;
+  const hasLimit = RATE_CONDITIONS.includes(condition);
 
   function load() {
     Promise.all([api<Rule[]>("/api/rules"), api<Zone[]>("/api/zones")])
@@ -53,10 +71,10 @@ export default function RulesPage() {
   async function save(event: FormEvent) {
     event.preventDefault();
     setError("");
-    const timing = { min_duration_ms: Math.round(seconds * 1000), cooldown_ms: Math.round(cooldown * 1000) };
+    const settings = { min_duration_ms: Math.round(seconds * 1000), cooldown_ms: Math.round(cooldown * 1000), ...(hasLimit ? { extensions: { max_rate: limit / 100 } } : {}) };
     try {
       if (editing) {
-        await api(`/api/rules/${editing.id}`, { method: "PATCH", body: JSON.stringify({ name, ...timing }) });
+        await api(`/api/rules/${editing.id}`, { method: "PATCH", body: JSON.stringify({ name, ...settings }) });
         setEditing(null);
       } else {
         await api("/api/rules", {
@@ -66,8 +84,8 @@ export default function RulesPage() {
             name,
             event_type: chosen.event_type,
             condition_type: chosen.condition_type,
-            ...timing,
-            grace_ms: 1000,
+            ...settings,
+            grace_ms: chosen.grace_ms ?? 1000,
             severity: chosen.severity,
             enabled: true,
           }),
@@ -85,6 +103,7 @@ export default function RulesPage() {
     setName(rule.name);
     setSeconds(rule.min_duration_ms / 1000);
     setCooldown(rule.cooldown_ms / 1000);
+    setLimit(toPercent(rule.extensions?.max_rate ?? 0));
     // On a phone the form sits below the list.
     form.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
@@ -93,6 +112,7 @@ export default function RulesPage() {
     setName(next.label);
     setSeconds(next.min_duration_s);
     setCooldown(next.cooldown_s ?? 30);
+    setLimit(next.limit_pct ?? 5);
   }
 
   function stopEdit() {
@@ -148,6 +168,7 @@ export default function RulesPage() {
             <div className="grid grid-cols-2 gap-2.5">
               <label className={label}>{condition === "HANDWASH_STEPS_MISSING" ? "Min per step (s)" : condition === "PLATE_NOT_ALLOWED" ? "Read for (s)" : "Min duration (s)"}<input className="field-dark" type="number" min={0} step={0.1} value={seconds} onChange={(e) => setSeconds(Number(e.target.value))} /></label>
               <label className={label}>Cooldown (s)<input className="field-dark" type="number" min={0} step={1} value={cooldown} onChange={(e) => setCooldown(Number(e.target.value))} /></label>
+              {hasLimit ? <label className={label}>Limit (%)<input className="field-dark" type="number" min={0} max={100} step={0.1} required value={limit} onChange={(e) => setLimit(Number(e.target.value))} /></label> : null}
             </div>
             <p className="text-xs leading-normal text-fog-500">
               {CONDITION_LABELS[condition]}.{" "}
@@ -159,6 +180,10 @@ export default function RulesPage() {
                     ? "Checked once per wash, when the hands leave the sink. Each step must be seen for the minimum time; a step done with each hand needs half of it from each. Steps the model cannot recognise are never reported missing."
                     : condition === "PLATE_NOT_ALLOWED"
                     ? "Reads the plate of each vehicle in the zone and looks it up on the Gate page's list. One that is not listed, expired or blocked raises an alert at once. A plate still unclear after this time waits for the guard, and so does one a single character off a listed plate."
+                    : hasLimit
+                    ? "Opens when the share, averaged over the last 5 seconds, stays over the limit for the minimum duration. It is a share of the visible surface, not of the weight. An empty table is not measured. The limit to start with is a placeholder: set the mill's own."
+                    : condition === "CANE_FOREIGN_OBJECT"
+                    ? "Opens when a stone or a piece of metal stays in view for the minimum duration. One under the cane is not seen."
                     : "Only a clear “missing” result raises an alert. Unknown, such as a turned-away face or hidden feet, does not."}
             </p>
             {/* What the worker does with cooldown_ms: per person live, per rule on an uploaded video playing over (CameraLoop._quiet_until). */}
@@ -167,8 +192,10 @@ export default function RulesPage() {
                 ? "Cooldown: every wrong wash is reported. On an uploaded video playing over, at most one per cooldown, counted from the end of the last one reported."
                 : condition === "PLATE_NOT_ALLOWED"
                 ? "Cooldown: the same plate seen again within this time is the same visit, unless the list has changed."
+                : hasLimit || condition === "CANE_FOREIGN_OBJECT"
+                ? "Cooldown: no new alert for this long after the last one ended. Stones and metal are counted apart."
                 : "Cooldown: the same person or vehicle is not alerted again for this long after leaving. On an uploaded video playing over, the rule alerts at most once per cooldown."}{" "}
-              0 turns the limit off.
+              A cooldown of 0 turns it off.
             </p>
             <button type="submit" className="bg-brand-500 py-3 font-bold text-ink hover:bg-brand-300">{editing ? "Save changes" : "Save rule"}</button>
             {editing ? (
@@ -186,7 +213,7 @@ export default function RulesPage() {
                 <div className="text-[12.5px] text-graphite-600">{eventLabel(rule.event_type)}</div>
                 <div className="mt-0.5 flex flex-wrap items-center gap-2">
                   <SeverityTag severity={rule.severity} />
-                  <span className="font-mono text-[11.5px] text-graphite-600">{rule.min_duration_ms / 1000}s · cd {rule.cooldown_ms / 1000}s</span>
+                  <span className="font-mono text-[11.5px] text-graphite-600">{timing(rule)}</span>
                 </div>
               </div>
               <div className="flex items-center gap-1">
@@ -209,7 +236,7 @@ export default function RulesPage() {
                   </td>
                   <td className="text-[13.5px]">{rule.zone_name}</td>
                   <td className="text-[13.5px]">{eventLabel(rule.event_type)}</td>
-                  <td className="whitespace-nowrap font-mono text-xs text-graphite-600">{rule.min_duration_ms / 1000}s · cd {rule.cooldown_ms / 1000}s</td>
+                  <td className="whitespace-nowrap font-mono text-xs text-graphite-600">{timing(rule)}</td>
                   <td><SeverityTag severity={rule.severity} /></td>
                   <td>
                     <div className="flex items-center justify-end gap-1.5">
