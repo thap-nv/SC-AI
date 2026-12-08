@@ -1,12 +1,16 @@
 from datetime import datetime, timezone
 
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.database import Base
-from app.models import AIModel, AIModelDeployment, Camera, Factory, Incident, IncidentEvidence, OperatorFeedback, Rule, User, Zone
+from app.models import AIModel, AIModelDeployment, Camera, Factory, Incident, IncidentEvidence, OperatorFeedback, Rule, User, Vehicle, Zone
 from app.seed import seed
+from app.services import delete_camera_data
 
+# Cameras that came after the first two, with the model row that marks each as added.
+ADDED = {"CAM-HANDWASH-01": "handwash-detector", "CAM-GATE-01": "plate-reader"}
 PPE_CONDITIONS = {"HELMET_MISSING", "CLOTHING_MISSING", "MASK_MISSING"}
 SQUARE = [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]]
 
@@ -21,12 +25,12 @@ def _counts(db):
     return (db.query(Factory).count(), db.query(Camera).count(), db.query(Zone).count(), db.query(Rule).count(), db.query(AIModel).count(), db.query(Incident).count())
 
 
-def test_fresh_seed_has_a_workshop_camera_a_restricted_area_camera_and_a_handwash_camera():
+def test_fresh_seed_has_every_demo_camera():
     db = _session()
     seed(db)
     factory = db.query(Factory).one()
     assert (factory.code, factory.name) == ("factory-poc", "Factory POC")
-    assert {camera.code for camera in db.query(Camera)} == {"CAM-WORKSHOP-01", "CAM-RESTRICTED-01", "CAM-HANDWASH-01"}
+    assert {camera.code for camera in db.query(Camera)} == {"CAM-WORKSHOP-01", "CAM-RESTRICTED-01"} | set(ADDED)
     sink = db.query(Zone).join(Camera, Camera.id == Zone.camera_id).filter(Camera.code == "CAM-HANDWASH-01").one()
     assert sink.zone_type == "HANDWASH_STATION"
     assert [(rule.condition_type, rule.zone_id) for rule in db.query(Rule).filter(Rule.camera_id == sink.camera_id)] == [("HANDWASH_STEPS_MISSING", sink.id)]
@@ -83,7 +87,7 @@ def test_coffee_database_loses_the_seeded_cameras_and_keeps_hand_added_ones():
     seed(db)
     factory = db.query(Factory).one()
     assert (factory.code, factory.name) == ("factory-poc", "Factory POC")
-    assert {camera.code for camera in db.query(Camera)} == {"CAM-DOCK-07", "CAM-WORKSHOP-01", "CAM-RESTRICTED-01", "CAM-HANDWASH-01"}
+    assert {camera.code for camera in db.query(Camera)} == {"CAM-DOCK-07", "CAM-WORKSHOP-01", "CAM-RESTRICTED-01"} | set(ADDED)
     kept = db.query(Camera).filter(Camera.code == "CAM-DOCK-07").one()
     assert {incident.camera_id for incident in db.query(Incident)} == {kept.id}
     assert db.query(IncidentEvidence).count() == 1
@@ -109,37 +113,50 @@ def test_the_move_runs_once_so_a_deleted_workshop_camera_stays_deleted():
     db.delete(workshop)
     db.commit()
     seed(db)
-    assert {camera.code for camera in db.query(Camera)} == {"CAM-DOCK-07", "CAM-RESTRICTED-01", "CAM-HANDWASH-01"}
+    assert {camera.code for camera in db.query(Camera)} == {"CAM-DOCK-07", "CAM-RESTRICTED-01"} | set(ADDED)
     db.close()
 
 
-def _seeded_before_the_handwash_camera(db):
+def _seeded_before(db, codes):
+    """A database as an earlier version left it: without these cameras and their model rows."""
     seed(db)
-    camera = db.query(Camera).filter(Camera.code == "CAM-HANDWASH-01").one()
-    db.query(Rule).filter(Rule.camera_id == camera.id).delete()
-    db.query(Zone).filter(Zone.camera_id == camera.id).delete()
-    db.delete(camera)
-    model = db.query(AIModel).filter(AIModel.name == "handwash-detector").one()
-    db.query(AIModelDeployment).filter(AIModelDeployment.model_id == model.id).delete()
-    db.delete(model)
+    for code in codes:
+        delete_camera_data(db, db.query(Camera).filter(Camera.code == code).one())
+        model = db.query(AIModel).filter(AIModel.name == ADDED[code]).one()
+        db.query(AIModelDeployment).filter(AIModelDeployment.model_id == model.id).delete()
+        db.delete(model)
+    if "CAM-GATE-01" in codes:
+        db.query(Vehicle).delete()
     db.commit()
 
 
-def test_a_database_seeded_before_the_handwash_camera_gets_it_once():
+@pytest.mark.parametrize("new", [["CAM-GATE-01"], ["CAM-HANDWASH-01", "CAM-GATE-01"]], ids=["before the gate", "before the hand wash"])
+def test_an_older_database_gets_the_new_cameras_once(new):
     db = _session()
-    _seeded_before_the_handwash_camera(db)
-    incidents = db.query(Incident).count()
+    _seeded_before(db, new)
+    incidents, before = db.query(Incident).count(), {camera.code for camera in db.query(Camera)}
     seed(db)
-    camera = db.query(Camera).filter(Camera.code == "CAM-HANDWASH-01").one()
-    assert [zone.zone_type for zone in db.query(Zone).filter(Zone.camera_id == camera.id)] == ["HANDWASH_STATION"]
-    assert [rule.event_type for rule in db.query(Rule).filter(Rule.camera_id == camera.id)] == ["HANDWASH_INCOMPLETE"]
-    assert db.query(AIModel).filter(AIModel.name == "handwash-detector").count() == 1
+    assert {camera.code for camera in db.query(Camera)} == before | set(new)
+    for code in new:
+        camera = db.query(Camera).filter(Camera.code == code).one()
+        assert len(camera.zones) == 1 and camera.rules
+        assert db.query(AIModel).filter(AIModel.name == ADDED[code]).count() == 1
     assert db.query(AIModelDeployment).count() == db.query(AIModel).count()
     assert db.query(Incident).count() == incidents
-    db.query(Rule).filter(Rule.camera_id == camera.id).delete()
-    db.query(Zone).filter(Zone.camera_id == camera.id).delete()
-    db.delete(camera)
+    assert {vehicle.plate for vehicle in db.query(Vehicle)} == {"51C12345", "61C24680", "29H55566"}
+    # Deleted by the user, they stay deleted.
+    for code in new:
+        delete_camera_data(db, db.query(Camera).filter(Camera.code == code).one())
     db.commit()
     seed(db)
-    assert db.query(Camera).filter(Camera.code == "CAM-HANDWASH-01").count() == 0
+    assert {camera.code for camera in db.query(Camera)} == before
+    db.close()
+
+
+def test_the_gate_camera_waits_three_seconds_and_reports_a_plate_once_in_two_minutes():
+    db = _session()
+    seed(db)
+    camera = db.query(Camera).filter(Camera.code == "CAM-GATE-01").one()
+    assert (camera.ai_fps, camera.zones[0].zone_type) == (10, "GATE_LANE")
+    assert [(rule.condition_type, rule.event_type, rule.severity, rule.min_duration_ms, rule.cooldown_ms) for rule in camera.rules] == [("PLATE_NOT_ALLOWED", "VEHICLE_NOT_REGISTERED", "HIGH", 3000, 120000)]
     db.close()

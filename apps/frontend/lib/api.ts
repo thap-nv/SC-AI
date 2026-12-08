@@ -71,6 +71,39 @@ export type Incident = {
   updated_at: string;
 };
 
+export type Vehicle = {
+  id: string;
+  plate: string;
+  company: string;
+  vehicle_type: string;
+  // The last valid day, YYYY-MM-DD, or null for no end.
+  valid_until: string | null;
+  blocked: boolean;
+  note: string;
+};
+
+export type GateEvent = {
+  id: string;
+  camera_id: string;
+  camera_name?: string | null;
+  vehicle_id: string | null;
+  company?: string | null;
+  incident_id: string | null;
+  plate_read: string;
+  plate: string | null;
+  confidence: number | null;
+  vehicle_type: string | null;
+  result: string;
+  reason: string | null;
+  decision: string | null;
+  decided_by?: string | null;
+  decided_at: string | null;
+  comment: string;
+  has_snapshot: boolean;
+  has_plate: boolean;
+  seen_at: string;
+};
+
 export function getToken() {
   if (typeof window === "undefined") return "";
   return localStorage.getItem("token") || "";

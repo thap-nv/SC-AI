@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useApp } from "@/components/providers";
+import GateCard, { GateLive } from "@/components/gate-card";
 import Shell from "@/components/shell";
 import { Badge, Checkbox, Drawer, ErrorText, GhostButton, Notice, OutlineButton, PrimaryButton, RecDot, SeverityTag, StatusPill, Switch } from "@/components/ui";
 import { api, Camera, getUser, imageUrl, Incident, Rule } from "@/lib/api";
@@ -49,6 +50,13 @@ type Live = {
   source_state?: string;
   tracks: Track[];
   zones?: ZoneState[];
+  gate?: GateLive | null;
+};
+
+// What "Simulate an incident" puts in front of the camera in DEMO mode, by rule.
+const SIMULATIONS: Record<string, string> = {
+  PLATE_NOT_ALLOWED: "an unregistered truck will stop at the gate",
+  HANDWASH_STEPS_MISSING: "someone will wash their hands with only one step",
 };
 
 // How a tracked person or vehicle reads in the "In view" card.
@@ -79,7 +87,7 @@ export default function CameraDetailPage() {
   const [frame, setFrame] = useState("");
   const [overlay, setOverlay] = useState(true);
   const [recent, setRecent] = useState<Incident[]>([]);
-  const [ruleCount, setRuleCount] = useState(0);
+  const [rules, setRules] = useState<Rule[]>([]);
   const [now, setNow] = useState<Date | null>(null);
   const [error, setError] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -99,6 +107,7 @@ export default function CameraDetailPage() {
   useEffect(() => {
     if (camera) setFpsDraft(camera.ai_fps);
   }, [camera?.id, camera?.ai_fps]);
+  const active = rules.filter((rule) => rule.enabled).map((rule) => rule.condition_type);
   const canReview = role === "ADMIN" || role === "SAFETY_MANAGER";
   const admin = role === "ADMIN";
 
@@ -123,7 +132,7 @@ export default function CameraDetailPage() {
 
   useEffect(() => {
     loadRecent();
-    api<Rule[]>("/api/rules").then((rules) => setRuleCount(rules.filter((rule) => rule.camera_id === params.id).length)).catch(() => undefined);
+    api<Rule[]>("/api/rules").then((all) => setRules(all.filter((rule) => rule.camera_id === params.id))).catch(() => undefined);
     setNow(new Date());
     const clock = setInterval(() => setNow(new Date()), 1000);
     return () => clearInterval(clock);
@@ -210,8 +219,9 @@ export default function CameraDetailPage() {
   useEffect(() => () => clearTimeout(fpsTimer.current), []);
 
   function simulate() {
+    const scene = active.map((condition) => SIMULATIONS[condition]).find(Boolean) || "people will stand inside the zones for a few seconds";
     api(`/api/cameras/${params.id}/simulate`, { method: "POST" })
-      .then(() => toast("Simulation queued · people will stand inside the zones for a few seconds"))
+      .then(() => toast(`Simulation queued · ${scene}`))
       .catch((err) => setError(err.message));
   }
 
@@ -261,7 +271,7 @@ export default function CameraDetailPage() {
             )}
             {/* Each fact stays whole when the line wraps on a phone. */}
             <span className="flex flex-wrap gap-x-1.5 font-mono text-[12.5px] text-graphite-500">
-              {[camera.code, camera.area, `${ruleCount} ${ruleCount === 1 ? "rule" : "rules"}`].map((fact, index) => (
+              {[camera.code, camera.area, `${rules.length} ${rules.length === 1 ? "rule" : "rules"}`].map((fact, index) => (
                 <span key={index} className="whitespace-nowrap">{index ? "· " : ""}{fact}</span>
               ))}
             </span>
@@ -350,6 +360,7 @@ export default function CameraDetailPage() {
 
         <div className="relative min-w-0 xl:min-h-[420px]">
           <div className="flex flex-col gap-4 xl:absolute xl:inset-0 xl:overflow-y-auto">
+            {active.includes("PLATE_NOT_ALLOWED") ? <GateCard cameraId={params.id} gate={live?.gate} /> : null}
             <section className="panel-dark flex shrink-0 flex-col gap-3 p-4 xl:min-h-[200px] xl:flex-1 xl:shrink">
               <div className="relative flex items-baseline gap-2.5">
                 <h2 className="flex-1 text-[15px] font-semibold text-fog-50">People and vehicles</h2>

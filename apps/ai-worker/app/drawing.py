@@ -16,6 +16,7 @@ ZONE_COLORS = {
     "PRODUCTION_ZONE": (160, 110, 20),
     "PACKING_ZONE": (80, 140, 40),
     "HANDWASH_STATION": (190, 150, 30),
+    "GATE_LANE": (150, 120, 20),
 }
 
 CHECK_COLORS = {
@@ -65,6 +66,33 @@ def synthetic_frame(width: int, height: int, title: str) -> np.ndarray:
     return image
 
 
+def paint_truck(image: np.ndarray, truck: dict) -> None:
+    """A plain truck front with its plate, painted on a DEMO frame so the guard has a plate to look at.
+
+    A plate too short to be whole is half hidden: the rest is mud.
+    """
+    height, width = image.shape[:2]
+    (w, h), nx, ny = truck["size"], truck["nx"], truck["ny"]
+    x1, y1, x2, y2 = truck["plate_box"]
+    for left, top, right, bottom, color in (
+        (nx - w / 2, ny - h, nx + w / 2, ny, (120, 90, 50)),
+        (nx - 0.42 * w, ny - 0.92 * h, nx + 0.42 * w, ny - 0.55 * h, (60, 55, 50)),
+        (nx - w / 2, ny - 0.42 * h, nx + w / 2, ny, (70, 70, 72)),
+        (x1 - 0.003, y1 - 0.005, x2 + 0.003, y2 + 0.005, (30, 30, 30)),
+        (x1, y1, x2, y2, (240, 240, 240)),
+    ):
+        cv2.rectangle(image, (int(left * width), int(top * height)), (int(right * width), int(bottom * height)), color, -1)
+    left, top, right, bottom = int(x1 * width), int(y1 * height), int(x2 * width), int(y2 * height)
+    hidden = len(truck["plate"]) < 7
+    font, scale = cv2.FONT_HERSHEY_SIMPLEX, (bottom - top) / 75.0
+    for row, text in enumerate((truck["plate"][:3], truck["plate"][3:])):
+        text_w = cv2.getTextSize(text, font, scale, 2)[0][0]
+        x = left + 8 if hidden and row else (left + right - text_w) // 2
+        cv2.putText(image, text, (x, top + int((bottom - top) * (0.44 + 0.46 * row))), font, scale, (25, 25, 25), 2, cv2.LINE_AA)
+    if hidden:
+        cv2.rectangle(image, ((left + right) // 2, (top + bottom) // 2), (right, bottom), (40, 70, 100), -1)
+
+
 def jpeg_bytes(image: np.ndarray, quality: int = 70) -> bytes:
     ok, encoded = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
     if not ok:
@@ -72,8 +100,9 @@ def jpeg_bytes(image: np.ndarray, quality: int = 70) -> bytes:
     return encoded.tobytes()
 
 
-def annotate(image: np.ndarray, zones: list[dict], tracks: list[dict], note: str = "") -> np.ndarray:
-    """note is a line for the top left of an incident snapshot, such as the steps a wash missed."""
+def annotate(image: np.ndarray, zones: list[dict], tracks: list[dict], note: str = "", plates: list[dict] | None = None) -> np.ndarray:
+    """note is a line for the top left of an incident snapshot, such as the steps a wash missed.
+    plates are the plates at the gate: box in pixels, text, and state as for a rule check."""
     canvas = image.copy()
     height, width = canvas.shape[:2]
     for zone in zones:
@@ -108,6 +137,11 @@ def annotate(image: np.ndarray, zones: list[dict], tracks: list[dict], note: str
         else:
             cv2.rectangle(canvas, (x1, y1), (x2, y2), track_color(track), 2 if checks or track.get("class_name") != "person" else 1)
         _tag(canvas, track_tag(track), x1, y1, y2, taken)
+    for plate in plates or []:
+        x1, y1, x2, y2 = [int(v) for v in plate["box"]]
+        color = CHECK_COLORS.get(plate["state"], CHECK_COLORS["unknown"])
+        cv2.rectangle(canvas, (x1, y1), (x2, y2), color, 3)
+        _label(canvas, plate["text"], x1, y2 + 28, color, 0.7)
     rows = 0
     if items:
         _legend(canvas, [(f"{ITEM_LETTERS[item]} {ITEM_NAMES[item]}", (60, 60, 60)) for item in ITEM_LETTERS if item in items], ("worn", "missing", "unknown"), rows)
@@ -179,11 +213,10 @@ def _legend(image: np.ndarray, lines: list[tuple[str, tuple[int, int, int]]], st
         x += text_width + 10
 
 
-def _label(image: np.ndarray, text: str, x: int, y: int, color: tuple[int, int, int]) -> None:
+def _label(image: np.ndarray, text: str, x: int, y: int, color: tuple[int, int, int], scale: float = 0.45) -> None:
     font = cv2.FONT_HERSHEY_SIMPLEX
-    scale = 0.45
     (width, height), _ = cv2.getTextSize(text, font, scale, 1)
-    y = max(height + 4, y)
+    y = min(image.shape[0] - 5, max(height + 4, y))
     x = max(0, min(x, image.shape[1] - width - 8))
     cv2.rectangle(image, (x, y - height - 6), (x + width + 8, y + 4), color, -1)
     cv2.putText(image, text, (x + 4, y - 2), font, scale, (255, 255, 255), 1, cv2.LINE_AA)

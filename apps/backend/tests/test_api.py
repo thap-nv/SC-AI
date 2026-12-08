@@ -24,7 +24,7 @@ def test_health_and_seed_login():
         cameras = api.get("/api/cameras", headers=headers)
         assert cameras.status_code == 200
         codes = {item["code"] for item in cameras.json()}
-        assert codes == {"CAM-WORKSHOP-01", "CAM-RESTRICTED-01", "CAM-HANDWASH-01"}
+        assert codes == {"CAM-WORKSHOP-01", "CAM-RESTRICTED-01", "CAM-HANDWASH-01", "CAM-GATE-01"}
         rules = api.get("/api/rules", headers=headers).json()
         assert {item["event_type"] for item in rules} == {
             "HELMET_VIOLATION",
@@ -33,6 +33,7 @@ def test_health_and_seed_login():
             "RESTRICTED_AREA_INTRUSION",
             "VEHICLE_IN_RESTRICTED_AREA",
             "HANDWASH_INCOMPLETE",
+            "VEHICLE_NOT_REGISTERED",
         }
         assert api.get("/api/incidents", headers=headers).json()["total"] >= 9
 
@@ -132,7 +133,7 @@ def test_worker_token_and_masking():
         assert denied.status_code == 401
         allowed = api.get("/api/internal/cameras", headers={"X-Internal-Token": "test-internal"})
         assert allowed.status_code == 200
-        assert len(allowed.json()) == 3
+        assert len(allowed.json()) == 4
         workshop = next(item for item in allowed.json() if item["code"] == "CAM-WORKSHOP-01")
         lane = next(item for item in allowed.json() if item["code"] == "CAM-RESTRICTED-01")
         assert {rule["condition_type"] for rule in lane["rules"]} == {"PERSON_INSIDE", "VEHICLE_INSIDE"}

@@ -1,4 +1,5 @@
-from datetime import datetime
+from datetime import date, datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -226,3 +227,94 @@ class HeartbeatIn(BaseModel):
     source_state: str = ""
     tracks: list[dict] = []
     zones: list[dict] = []
+    # The vehicles at the gate now, and whether the plate models are installed.
+    gate: dict | None = None
+
+
+class VehicleIn(BaseModel):
+    plate: str = Field(min_length=4, max_length=32)
+    company: str = Field(default="", max_length=200)
+    vehicle_type: str = Field(default="truck", max_length=32)
+    valid_until: date | None = None
+    blocked: bool = False
+    note: str = ""
+
+
+class VehicleUpdate(BaseModel):
+    plate: str | None = Field(default=None, min_length=4, max_length=32)
+    company: str | None = Field(default=None, max_length=200)
+    vehicle_type: str | None = Field(default=None, max_length=32)
+    valid_until: date | None = None
+    blocked: bool | None = None
+    note: str | None = None
+
+
+class VehicleOut(BaseModel):
+    id: str
+    plate: str
+    company: str
+    vehicle_type: str
+    valid_until: date | None
+    blocked: bool
+    note: str
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class GateEventIn(BaseModel):
+    """One visit to the gate. plate is None while the worker could not settle it."""
+
+    camera_id: str
+    zone_id: str
+    rule_id: str
+    visit_id: str = Field(min_length=1, max_length=64)
+    plate_read: str = ""
+    plate: str | None = None
+    confidence: float = 0
+    vehicle_type: str | None = Field(default=None, max_length=32)
+    seen_at: datetime
+    model_name: str | None = None
+    model_version: str | None = None
+    ai_mode: str = "DEMO"
+    snapshot_base64: str | None = None
+    plate_base64: str | None = None
+
+    model_config = {"protected_namespaces": ()}
+
+
+class GateEventOut(BaseModel):
+    id: str
+    camera_id: str
+    camera_name: str | None = None
+    zone_id: str | None
+    vehicle_id: str | None
+    company: str | None = None
+    incident_id: str | None
+    visit_id: str
+    plate_read: str
+    plate: str | None
+    confidence: float | None
+    vehicle_type: str | None
+    result: str
+    reason: str | None
+    decision: str | None
+    decided_by: str | None = None
+    decided_at: datetime | None
+    comment: str
+    has_snapshot: bool = False
+    has_plate: bool = False
+    seen_at: datetime
+    ai_mode: str | None
+
+
+class GateEventPage(BaseModel):
+    items: list[GateEventOut]
+    total: int
+
+
+class GateDecisionIn(BaseModel):
+    decision: Literal["APPROVED", "REJECTED"]
+    plate: str | None = None
+    comment: str = ""

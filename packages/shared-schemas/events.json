@@ -23,7 +23,8 @@
     "FORKLIFT_LANE",
     "PRODUCTION_ZONE",
     "PACKING_ZONE",
-    "HANDWASH_STATION"
+    "HANDWASH_STATION",
+    "GATE_LANE"
   ],
   "event_types": [
     "HELMET_VIOLATION",
@@ -34,7 +35,8 @@
     "VEHICLE_IN_RESTRICTED_AREA",
     "MACHINE_DANGER_ZONE_INTRUSION",
     "PEDESTRIAN_IN_FORKLIFT_ZONE",
-    "HANDWASH_INCOMPLETE"
+    "HANDWASH_INCOMPLETE",
+    "VEHICLE_NOT_REGISTERED"
   ],
   "condition_types": [
     "PERSON_INSIDE",
@@ -43,7 +45,24 @@
     "CLOTHING_MISSING",
     "SHOES_MISSING",
     "MASK_MISSING",
-    "HANDWASH_STEPS_MISSING"
+    "HANDWASH_STEPS_MISSING",
+    "PLATE_NOT_ALLOWED"
+  ],
+  "gate_results": [
+    "MATCHED",
+    "NOT_ALLOWED",
+    "REVIEW"
+  ],
+  "gate_reasons": [
+    "NOT_REGISTERED",
+    "EXPIRED",
+    "BLOCKED",
+    "UNREADABLE",
+    "NEAR_MATCH"
+  ],
+  "gate_decisions": [
+    "APPROVED",
+    "REJECTED"
   ],
   "ppe": {
     "helmet": [

@@ -100,6 +100,11 @@ def scripted_objects(zones: list[dict], now: float, hold_inside: bool) -> list[d
         if zone_type == "HANDWASH_STATION":
             # Seen from above the sink: the hands are scripted by scripted_wash, not as a person.
             continue
+        if zone_type == "GATE_LANE":
+            truck = scripted_truck(zone, now, hold_inside)
+            if truck is not None:
+                objects.append({"class_name": "vehicle", "vehicle_type": "truck", "outfit": None, "nx": truck["nx"], "ny": truck["ny"], "truck": truck})
+            continue
         if zone_type == "PPE_ZONE":
             objects.extend(_ppe_crew(polygon, now, hold_inside, phase=index * 3.0))
             continue
@@ -129,6 +134,51 @@ def _restricted_traffic(polygon: list[list[float]], now: float, hold_inside: boo
     objects.append({"class_name": "vehicle", "vehicle_type": "car", "outfit": None, "nx": position[0], "ny": position[1]})
     objects.append({"class_name": "vehicle", "vehicle_type": "forklift", "outfit": None, "nx": parked[0], "ny": parked[1]})
     return objects
+
+
+# Three trucks at each gate, one after another: registered, not on the list, and one with mud over half its plate.
+GATE_PLATES = [("51C12345", 0.96), ("60C67890", 0.95), ("61C24", 0.62)]
+GATE_TRUCK_S = 12.0
+# Within its 12 s a truck drives up, stands at the stop line from 2 to 8 s, is gone at 9.5 s and leaves the lane empty.
+GATE_STANDS = (2.0, 8.0)
+GATE_GONE = 9.5
+# The truck's front and its plate at the stop line, as shares of the frame.
+TRUCK_SIZE = (0.30, 0.52)
+PLATE_SIZE = (0.10, 0.09)
+
+
+def scripted_truck(zone: dict, now: float, hold_inside: bool) -> dict | None:
+    """The truck at a gate zone now, or None while the lane is empty. nx, ny is the bottom of its front.
+
+    Simulate puts a truck nobody has registered at the line, with a number that changes from one time to the next:
+    the same number again would fall in the cooldown and raise nothing.
+    """
+    spot = representative_point(zone.get("polygon"))
+    if zone.get("zone_type") != "GATE_LANE" or spot is None:
+        return None
+    moment = now % GATE_TRUCK_S
+    if hold_inside:
+        plate, confidence, far = f"88C{int(now // 30) % 100000:05d}", 0.95, 0.0
+    elif moment >= GATE_GONE:
+        return None
+    else:
+        plate, confidence = GATE_PLATES[int(now // GATE_TRUCK_S) % len(GATE_PLATES)]
+        stops, leaves = GATE_STANDS
+        # 1 is up the lane by the gate, 0 at the stop line.
+        far = 1.0 - moment / stops if moment < stops else max(0.0, (moment - leaves) / (GATE_GONE - leaves))
+    ny = min(0.95, spot[1] + TRUCK_SIZE[1] / 2) - 0.25 * far
+    size = 1.0 - 0.5 * far
+    plate_w, plate_h = PLATE_SIZE[0] * size, PLATE_SIZE[1] * size
+    plate_y = ny - 0.14 * size
+    return {
+        "nx": spot[0],
+        "ny": ny,
+        "size": (TRUCK_SIZE[0] * size, TRUCK_SIZE[1] * size),
+        "plate": plate,
+        "confidence": confidence,
+        "standing": far == 0.0,
+        "plate_box": (spot[0] - plate_w / 2, plate_y - plate_h / 2, spot[0] + plate_w / 2, plate_y + plate_h / 2),
+    }
 
 
 # The six WHO hand-washing steps, in order.

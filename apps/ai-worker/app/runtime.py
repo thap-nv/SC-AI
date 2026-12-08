@@ -28,6 +28,7 @@ from app.detectors import (
     with_forklifts,
 )
 from app.drawing import annotate, jpeg_bytes
+from app.gate import GATE_CONDITION, GateTracker, NoGateReader, Visit, build_gate_reader, show_plate
 from app.handpose import build_hand_pose
 from app.handwash import HANDWASH_CONDITION, STEP_NAMES, Wash, WashTracker, checked_parts, missing_steps, wash_checks
 from app.logging_utils import event
@@ -203,6 +204,10 @@ class CameraLoop:
         # the hands. None when the files are missing.
         self.hand_pose = None
         self.hand_pose_at = float("-inf")
+        # Loaded on first use: only a camera with a gate rule reads plates.
+        self.gate_reader = None
+        self.gate_read_at = float("-inf")
+        self.gate = GateTracker()
 
     def _load_models(self):
         try:
@@ -238,6 +243,16 @@ class CameraLoop:
             log.warning("handwash.onnx not found; no wash is checked", extra={"camera_id": self.camera_id})
         return gestures
 
+    def _load_gate_reader(self):
+        try:
+            reader = build_gate_reader(self.settings.ai_mode, self.settings.model_path, self.settings.ai_device, self.settings.ai_threads)
+        except Exception:
+            log.exception("plate models failed; every vehicle at the gate waits for the guard", extra={"camera_id": self.camera_id})
+            return NoGateReader()
+        if isinstance(reader, NoGateReader):
+            log.warning("plate.onnx or plate_ocr.onnx not found; every vehicle at the gate waits for the guard", extra={"camera_id": self.camera_id})
+        return reader
+
     def close(self) -> None:
         self.source.close()
         self.api.http.close()
@@ -256,6 +271,7 @@ class CameraLoop:
                 # carried on to whoever stood there minutes later, and that person raised no alert.
                 self._end_scene(camera, time.time())
                 self.washes.forget(set())
+                self.gate.forget(set())
                 self._heartbeat(camera, "DISABLED", [], 0, 0)
                 self.stop.wait(2)
                 continue
@@ -309,6 +325,8 @@ class CameraLoop:
             # A wash cut off by the camera going offline cannot be judged. Kept, it would be reported
             # as soon as frames came back, from a different video.
             self.washes.forget(set())
+            # A vehicle already read stays in line to be reported once frames come back.
+            self.gate.end_gone(time.time())
             self._heartbeat(camera, "OFFLINE", [], 0, 0)
             return
         fps_setting = max(1, int(camera.get("ai_fps") or self.settings.default_ai_fps))
@@ -335,8 +353,10 @@ class CameraLoop:
             detections = with_forklifts(detections, self.forklifts.detect(frame))
         tracks = self.tracker.update(detections)
         enriched = self._enrich(frame, camera, detections, tracks, now) + self._handwash(frame, camera, now, hold, rewound)
+        plates = self._gate(frame, camera, enriched, now, hold, rewound)
         if rewound:
-            # Set after the washes cut off at the end of the first play are reported, which count as that play's.
+            # Set after the washes and gate visits cut off at the end of the first play are reported, which count as
+            # that play's.
             self.looped_url = camera.get("stream_url")
         latency = time.perf_counter() - infer_started
         inference_latency.labels(camera_id=camera["id"]).observe(latency)
@@ -351,7 +371,7 @@ class CameraLoop:
         self._maybe_store_preview(
             camera["id"],
             frame,
-            lambda: annotate(frame, camera.get("zones") or [], enriched),
+            lambda: annotate(frame, camera.get("zones") or [], enriched, plates=plates),
             fps_setting,
         )
         self._heartbeat(camera, "AI_PROCESSING", enriched, latency * 1000.0, achieved, source_state)
@@ -491,6 +511,113 @@ class CameraLoop:
                 continue
             incidents_created.labels(camera_id=camera["id"]).inc()
             event(log, f"hand wash incomplete, missed {', '.join(missing)}", camera_id=camera["id"], rule_id=rule["id"], track_id=wash.id, incident_id=body["id"])
+
+    def _gate(self, frame, camera: dict, tracks: list[dict], now: float, hold: bool, restarted: bool = False) -> list[dict]:
+        """Follows the vehicle at each zone with a gate rule and tells the backend about it.
+
+        restarted is an uploaded video starting over, which ends every visit as it ends every wash.
+        Returns the plates in view, for the overlay.
+        """
+        rules = {rule["zone_id"]: rule for rule in camera.get("rules") or [] if rule.get("enabled") and rule["condition_type"] == GATE_CONDITION}
+        watched = {zone["id"]: zone for zone in camera.get("zones") or [] if zone["id"] in rules}
+        self.gate.forget(set(watched))
+        if not watched:
+            return []
+        if self.gate_reader is None:
+            self.gate_reader = self._load_gate_reader()
+        if restarted:
+            self.gate.finish_all()
+        vehicles = [track for track in tracks if track["class_name"] == "vehicle"]
+        fronts = {}
+        for zone_id, zone in watched.items():
+            inside = [track for track in vehicles if bbox_foot_in_polygon(zone.get("polygon"), track["bbox_norm"])]
+            if inside:
+                # The one in front, as for plates.
+                front = fronts[zone_id] = max(inside, key=lambda track: track["bbox_xyxy"][3])
+                self.gate.see_vehicle(zone_id, front["bbox_xyxy"], front.get("vehicle_type") or "", now, frame)
+        if now - self.gate_read_at >= self.settings.gate_interval_s:
+            self.gate_read_at = now
+            for zone_id, read in self.gate_reader.read(frame, list(watched.values()), now, hold).items():
+                self.gate.see_plate(zone_id, read, now, frame)
+        self.gate.end_gone(now)
+        for visit in self.gate.to_send(now, {zone_id: rule_config(rule).min_duration_s for zone_id, rule in rules.items()}):
+            self._report_visit(camera, watched[visit.zone_id], rules[visit.zone_id], visit, now)
+        # The vehicle itself shows the result too, in its box and on the camera page.
+        for zone_id, front in fronts.items():
+            mark = _plate_mark(self.gate.visits[zone_id], [])
+            front["checks"] = front["checks"] + [{"item": "plate", "text": mark["text"], "state": mark["state"]}]
+        # A plate keeps its box between reads, not after it has gone.
+        fresh = 2 * self.settings.gate_interval_s + 0.1
+        return [_plate_mark(visit, visit.plate_box) for visit in self.gate.visits.values() if now - visit.plate_at <= fresh]
+
+    def _report_visit(self, camera: dict, zone: dict, rule: dict, visit: Visit, now: float) -> None:
+        """Sends a visit and keeps the backend's answer. A call that fails is tried again by GateTracker.to_send."""
+        visit.tried_at = now
+        if not visit.plate and self._unclear_again(camera, rule, visit.last_seen_at):
+            visit.quiet = True
+            event(log, "plate not readable; not reported, the same scene is playing again", camera_id=camera["id"], rule_id=rule["id"], track_id=visit.id)
+            return
+        box = visit.best_box or visit.vehicle_box
+        pad = 0.15 * (box[3] - box[1]) if visit.best_box else 0.0
+        crop = crop_of(visit.frame, [box[0] - pad, box[1] - pad, box[2] + pad, box[3] + pad])
+        note = f"Gate: {show_plate(visit.plate) if visit.plate else 'plate not readable'}"
+        snapshot = annotate(visit.frame, [zone], [], note=note, plates=[_plate_mark(visit, visit.best_box)] if visit.best_box else None)
+        payload = {
+            "camera_id": camera["id"],
+            "zone_id": zone["id"],
+            "rule_id": rule["id"],
+            "visit_id": visit.id,
+            "plate_read": visit.plate_read,
+            "plate": visit.plate or None,
+            "confidence": round(visit.confidence, 4),
+            "vehicle_type": visit.vehicle_type or None,
+            "seen_at": iso(visit.last_seen_at),
+            "model_name": self.gate_reader.name,
+            "model_version": self.gate_reader.version,
+            "ai_mode": self.settings.ai_mode.upper(),
+            "snapshot_base64": base64.b64encode(jpeg_bytes(snapshot)).decode("ascii"),
+            "plate_base64": base64.b64encode(jpeg_bytes(crop, 90)).decode("ascii") if crop.size else None,
+        }
+        try:
+            answer = self.api.gate_event(payload)
+        except Exception:
+            log.warning("gate event failed", extra={"camera_id": camera["id"], "rule_id": rule["id"], "track_id": visit.id})
+            return
+        visit.sent, visit.event = visit.plate, answer["event"]
+        if not visit.plate:
+            self._note_end(rule["id"], visit.last_seen_at)
+        event(log, f"gate visit {answer['outcome']}: {visit.plate or 'plate not readable'}, {visit.event['result']}", camera_id=camera["id"], rule_id=rule["id"], track_id=visit.id)
+
+    def _unclear_again(self, camera: dict, rule: dict, at: float) -> bool:
+        """Whether an unreadable plate is the last one seen again: on an uploaded video playing over, or in the DEMO
+        script, which has the same muddy truck come by every 36 s. The backend tells a readable plate by its number."""
+        cooldown_s = rule_config(rule).cooldown_s
+        if self.settings.ai_mode.upper() == "DEMO" and at < self.rule_ended_at.get(rule["id"], float("-inf")) + cooldown_s:
+            return True
+        return self._quiet_until(camera, rule["id"], cooldown_s, at) is not None
+
+    def _gate_live(self, camera: dict) -> dict | None:
+        """What the camera page shows of the gate, or None on a camera without a gate rule."""
+        if self.gate_reader is None or not any(rule.get("enabled") and rule["condition_type"] == GATE_CONDITION for rule in camera.get("rules") or []):
+            return None
+        return {
+            "ready": self.gate_reader.ready,
+            "visits": [
+                {
+                    "zone_id": visit.zone_id,
+                    "plate": visit.plate or None,
+                    "plate_read": visit.plate_read,
+                    "confidence": round(visit.confidence, 3),
+                    "vehicle_type": visit.vehicle_type or None,
+                    "seen_s": round(visit.seen_s, 1),
+                    "event_id": (visit.event or {}).get("id"),
+                    "result": (visit.event or {}).get("result"),
+                    "reason": (visit.event or {}).get("reason"),
+                    "company": (visit.event or {}).get("company"),
+                }
+                for visit in self.gate.visits.values()
+            ],
+        }
 
     def _vehicle_type(self, frame, track: dict, hint: dict | None, now: float) -> str:
         """Read twice a second; the most common of the last reads. The first read counts at once."""
@@ -738,6 +865,7 @@ class CameraLoop:
                 for zone in camera.get("zones") or []
                 if "view_state" in zone
             ],
+            "gate": self._gate_live(camera),
         }
         try:
             self.api.heartbeat(camera["id"], payload)
@@ -751,6 +879,21 @@ class CameraLoop:
         if span <= 0:
             return 0.0
         return (len(self.frame_times) - 1) / span
+
+
+GATE_STATES = {"MATCHED": "ok", "NOT_ALLOWED": "violation"}
+GATE_TEXT = {"NOT_REGISTERED": "not registered", "EXPIRED": "expired", "BLOCKED": "blocked", "UNREADABLE": "ask the guard", "NEAR_MATCH": "ask the guard"}
+
+
+def _plate_mark(visit: Visit, box: list[float]) -> dict:
+    """The plate for the overlay: its number, and what the backend made of it once it has answered."""
+    result, reason = (visit.event or {}).get("result"), (visit.event or {}).get("reason")
+    text = show_plate(visit.plate) if visit.plate else "Plate not readable" if visit.event or visit.quiet else "Reading plate"
+    if result == "MATCHED":
+        text += ": registered"
+    elif reason in GATE_TEXT:
+        text += f": {GATE_TEXT[reason]}"
+    return {"box": box, "text": text, "state": GATE_STATES.get(result, "unknown")}
 
 
 def _wash_track(wash: Wash, frame, checks: list[dict]) -> dict:

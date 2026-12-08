@@ -39,12 +39,20 @@ const ICONS: Record<string, React.ReactNode> = {
       <path d="M12 9.5v4M12 17h.01" />
     </>
   ),
+  gate: (
+    <>
+      <path d="M2.5 7h11v9.5h-11zM13.5 10.5h4l4 3.5v2.5h-8" />
+      <circle cx="7" cy="17.5" r="2" />
+      <circle cx="17" cy="17.5" r="2" />
+    </>
+  ),
   evaluation: <path d="M3 20.5h18M6.5 17V11M11.5 17V5.5M16.5 17v-8" />,
 };
 
 const LINKS = [
   { href: "/", label: "Overview", icon: "overview" },
   { href: "/cameras", label: "Cameras", icon: "cameras" },
+  { href: "/gate", label: "Gate", icon: "gate" },
   { href: "/rules", label: "Rules", icon: "rules" },
   { href: "/incidents", label: "Incidents", icon: "incidents" },
   { href: "/evaluation", label: "Evaluation", icon: "evaluation" },
@@ -77,6 +85,7 @@ export default function Shell({ title, children, actions, back, subtitle, dense 
   const [mode, setMode] = useState("DEMO");
   const [connected, setConnected] = useState(true);
   const [newCount, setNewCount] = useState(0);
+  const [gateCount, setGateCount] = useState(0);
   const [now, setNow] = useState<Date | null>(null);
   const seen = useRef(new Set<string>());
 
@@ -105,6 +114,15 @@ export default function Shell({ title, children, actions, back, subtitle, dense 
     const timer = setInterval(() => setNow(new Date()), 1000);
     return () => clearInterval(timer);
   }, []);
+
+  // A vehicle waiting at the gate is no incident, so the stream does not tell of it.
+  useEffect(() => {
+    if (!getToken()) return;
+    const load = () => api<{ total: number }>("/api/gate-events?pending=true&limit=1").then((page) => setGateCount(page.total)).catch(() => undefined);
+    load();
+    const timer = setInterval(load, 5000);
+    return () => clearInterval(timer);
+  }, [path]);
 
   // One stream per page view; every page listens through useIncidentEvents.
   useEffect(() => {
@@ -156,7 +174,8 @@ export default function Shell({ title, children, actions, back, subtitle, dense 
   const modeDetail = `${demo ? "Demonstration labels, not a trained factory model" : "Running the configured detector"}${connected ? "" : " · worker still connecting"}`;
   const role = user.role.replace("_", " ").toLowerCase();
   const isActive = (href: string) => (href === "/" ? path === "/" : path.startsWith(href));
-  const badgeFor = (href: string) => (href === "/incidents" && newCount ? newCount : 0);
+  const badgeFor = (href: string) => (href === "/incidents" ? newCount : href === "/gate" ? gateCount : 0);
+  const badgeName = (href: string) => (href === "/gate" ? "waiting" : "new");
   const signOut = () => {
     clearSession();
     router.replace("/login");
@@ -220,7 +239,7 @@ export default function Shell({ title, children, actions, back, subtitle, dense 
                   {ICONS[link.icon]}
                 </svg>
                 <span className={`flex-1 text-[14.5px] ${active ? "font-semibold" : "font-medium"}`}>{link.label}</span>
-                {badge ? <span className="min-w-6 rounded-full bg-brand-500 px-[7px] py-0.5 text-center text-[11px] font-bold text-ink" aria-label={`${badge} new`}>{badge > 99 ? "99+" : badge}</span> : null}
+                {badge ? <span className="min-w-6 rounded-full bg-brand-500 px-[7px] py-0.5 text-center text-[11px] font-bold text-ink" aria-label={`${badge} ${badgeName(link.href)}`}>{badge > 99 ? "99+" : badge}</span> : null}
               </Link>
             );
           })}
@@ -284,7 +303,7 @@ export default function Shell({ title, children, actions, back, subtitle, dense 
         </div>
       </main>
 
-      {/* Phone tab bar: the five sections within thumb reach, with the count of new incidents. */}
+      {/* Phone tab bar: the six sections within thumb reach, with the counts of new incidents and waiting vehicles. */}
       <nav aria-label="Sections" className="fixed inset-x-0 bottom-0 z-10 flex border-t border-white/10 bg-ink pb-[env(safe-area-inset-bottom)] md:hidden">
         {LINKS.map((link) => {
           const active = isActive(link.href);
@@ -294,14 +313,14 @@ export default function Shell({ title, children, actions, back, subtitle, dense 
               key={link.href}
               href={link.href}
               aria-current={active ? "page" : undefined}
-              className={`relative flex min-w-0 flex-1 flex-col items-center gap-1 pb-2 pt-2.5 text-[10.5px] ${active ? "font-semibold text-brand-300" : "font-medium text-fog-300"}`}
+              className={`relative flex min-w-0 flex-1 flex-col items-center gap-1 pb-2 pt-2.5 text-[10px] min-[380px]:text-[10.5px] ${active ? "font-semibold text-brand-300" : "font-medium text-fog-300"}`}
             >
               {active ? <span className="absolute inset-x-[24%] top-0 h-[3px] rounded-b-full bg-brand-500" aria-hidden="true" /> : null}
               <span className="relative">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="h-[22px] w-[22px]" aria-hidden="true">
                   {ICONS[link.icon]}
                 </svg>
-                {badge ? <span className="absolute -right-3.5 -top-1.5 min-w-[18px] rounded-full bg-brand-500 px-1 text-center text-[10px] font-bold leading-4 text-ink" aria-label={`${badge} new`}>{badge > 99 ? "99+" : badge}</span> : null}
+                {badge ? <span className="absolute -right-3.5 -top-1.5 min-w-[18px] rounded-full bg-brand-500 px-1 text-center text-[10px] font-bold leading-4 text-ink" aria-label={`${badge} ${badgeName(link.href)}`}>{badge > 99 ? "99+" : badge}</span> : null}
               </span>
               <span className="max-w-full truncate">{link.label}</span>
             </Link>

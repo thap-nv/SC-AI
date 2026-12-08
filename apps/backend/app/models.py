@@ -1,7 +1,7 @@
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy import false as sa_false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import JSON
@@ -188,3 +188,59 @@ class OperatorFeedback(Base):
 
     incident: Mapped[Incident] = relationship(back_populates="feedback")
     user: Mapped[User] = relationship()
+
+
+class Vehicle(Base):
+    """A vehicle on the gate's list. The plate is stored normalised: 51C12345."""
+
+    __tablename__ = "vehicles"
+    __table_args__ = (UniqueConstraint("factory_id", "plate", name="uq_vehicle_factory_plate"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    factory_id: Mapped[str] = mapped_column(ForeignKey("factories.id"))
+    plate: Mapped[str] = mapped_column(String(16))
+    company: Mapped[str] = mapped_column(String(200), default="")
+    vehicle_type: Mapped[str] = mapped_column(String(32), default="truck")
+    # The last day it may enter. None has no end.
+    valid_until: Mapped[date | None] = mapped_column(Date, nullable=True)
+    blocked: Mapped[bool] = mapped_column(Boolean, default=False)
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class GateEvent(Base):
+    """One vehicle's visit to the gate. result is what the list says, decision what the guard said."""
+
+    __tablename__ = "gate_events"
+    __table_args__ = (UniqueConstraint("camera_id", "visit_id", name="uq_gate_event_visit"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    factory_id: Mapped[str] = mapped_column(ForeignKey("factories.id"))
+    camera_id: Mapped[str] = mapped_column(ForeignKey("cameras.id"), index=True)
+    zone_id: Mapped[str | None] = mapped_column(ForeignKey("zones.id"), nullable=True)
+    vehicle_id: Mapped[str | None] = mapped_column(ForeignKey("vehicles.id"), nullable=True)
+    incident_id: Mapped[str | None] = mapped_column(ForeignKey("incidents.id"), nullable=True)
+    visit_id: Mapped[str] = mapped_column(String(64))
+    # As the camera read it, and normalised. plate is None while it is not settled.
+    plate_read: Mapped[str] = mapped_column(String(32), default="")
+    plate: Mapped[str | None] = mapped_column(String(16), nullable=True, index=True)
+    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    vehicle_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # MATCHED, NOT_ALLOWED or REVIEW. reason: NOT_REGISTERED, EXPIRED, BLOCKED, UNREADABLE or NEAR_MATCH.
+    result: Mapped[str] = mapped_column(String(16), index=True)
+    reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # APPROVED or REJECTED.
+    decision: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    decided_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    comment: Mapped[str] = mapped_column(Text, default="")
+    snapshot_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    plate_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    ai_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    camera: Mapped[Camera] = relationship()
+    vehicle: Mapped[Vehicle | None] = relationship()
+    decider: Mapped[User | None] = relationship()

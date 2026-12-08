@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
 from app.deps import get_current_user, require
-from app.models import Camera, Factory, Incident, Rule, User, Zone, AIModel
+from app.models import Camera, Factory, GateEvent, Incident, Rule, User, Zone, AIModel
 from app.schemas import CameraIn, CameraOut, CameraUpdate, FactoryOut, ModelOut, RuleIn, RuleOut, RuleUpdate, ZoneIn, ZoneOut, ZoneUpdate
 from app.services import camera_out, delete_camera_data, read_live, rule_out
 from app.storage import get_bytes, put_bytes
@@ -166,6 +166,7 @@ def camera_live(camera_id: str, db: Session = Depends(get_db), _: User = Depends
         "source_state": live.get("source_state"),
         "tracks": live.get("tracks") or [],
         "zones": live.get("zones") or [],
+        "gate": live.get("gate"),
     }
 
 
@@ -274,6 +275,7 @@ def delete_zone(zone_id: str, db: Session = Depends(get_db), _: User = Depends(r
     if zone is None:
         raise HTTPException(status_code=404, detail="Zone not found")
     db.query(Incident).filter(Incident.zone_id == zone.id).update({Incident.zone_id: None, Incident.rule_id: None}, synchronize_session=False)
+    db.query(GateEvent).filter(GateEvent.zone_id == zone.id).update({GateEvent.zone_id: None}, synchronize_session=False)
     db.query(Rule).filter(Rule.zone_id == zone.id).delete(synchronize_session=False)
     db.delete(zone)
     db.commit()

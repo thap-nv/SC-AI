@@ -3,9 +3,10 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import AIModel, AIModelDeployment, Camera, Factory, Incident, OperatorFeedback, Rule, User, Zone
+from app.models import AIModel, AIModelDeployment, Camera, Factory, Incident, OperatorFeedback, Rule, User, Vehicle, Zone
 from app.security import hash_password
 from app.services import delete_camera_data
+from app.timeutils import FACTORY_TZ
 
 FACTORY_CODE = "factory-poc"
 FACTORY_NAME = "Factory POC"
@@ -25,6 +26,18 @@ HANDWASH_SINK = [[0.30, 0.15], [0.70, 0.15], [0.70, 0.65], [0.30, 0.65]]
 # Checked once per wash. The rule's minimum duration is how long each step must be seen.
 HANDWASH_RULE = ("WHO 6-step hand washing", "HANDWASH_INCOMPLETE", "HANDWASH_STEPS_MISSING", "MEDIUM")
 HANDWASH_MODEL = "handwash-detector"
+GATE_CAMERA = "CAM-GATE-01"
+# A placeholder round where a truck stops. Redraw it on the uploaded video, close round the stop line and the plate.
+GATE_STOP = [[0.22, 0.30], [0.78, 0.30], [0.86, 0.96], [0.14, 0.96]]
+# The minimum duration is how long a plate may stay unreadable before the guard is asked.
+GATE_RULE = ("Registered vehicles only", "VEHICLE_NOT_REGISTERED", "PLATE_NOT_ALLOWED", "HIGH")
+GATE_MODEL = "plate-reader"
+# plate, company, days from today it is valid until or None for no end. Numbers made up for the demo.
+GATE_VEHICLES = [
+    ("51C12345", "Song Be Sugarcane Transport", None),
+    ("61C24680", "Binh Duong Haulage", 365),
+    ("29H55566", "Red River Logistics", -30),
+]
 # name, event type, condition, severity. Safety shoes are left out: they cannot be told apart on CCTV without a trained model.
 PPE_RULES = [
     ("Helmet required", "HELMET_VIOLATION", "HELMET_MISSING", "HIGH"),
@@ -51,6 +64,14 @@ MODELS = [
         "REAL mode uses handwash_steps.onnx, a classifier of all six steps trained on the site's own clips, "
         "else handwash.onnx, the reference YOLOv8n-seg of Özakar and Gedikli (2025), which checks backs of hands, thumbs and fingertips.",
     ),
+    (
+        GATE_MODEL,
+        "v0.1",
+        "PLATE_READER",
+        "DEMO",
+        "License plates at the gate, checked against the list of registered vehicles. DEMO mode scripts three trucks. "
+        "REAL mode finds the plate with plate.onnx and reads it with plate_ocr.onnx. Without them every vehicle waits for the guard.",
+    ),
 ]
 
 # The coffee-plant demo this POC started from. Its cameras and models are retired on first start.
@@ -62,7 +83,7 @@ LEGACY_MODELS = ("coffee-line", "ppe-classifier")
 def seed(db: Session) -> None:
     existing = db.query(Factory).filter(Factory.code == FACTORY_CODE).first()
     if existing is not None:
-        _add_handwash_once(db, existing)
+        _add_new_cameras_once(db, existing)
         return
     legacy = db.query(Factory).filter(Factory.code == LEGACY_FACTORY_CODE).first()
     if legacy is not None:
@@ -82,7 +103,8 @@ def seed(db: Session) -> None:
     _ensure_models(db, factory)
     camera, zone, rules = _add_workshop_camera(db, factory)
     _add_restricted_camera(db, factory)
-    _add_handwash_camera(db, factory)
+    for _, _, add_camera in ADDED_CAMERAS:
+        add_camera(db, factory)
     by_event = {rule.event_type: rule for rule in rules}
 
     now = datetime.now(timezone.utc)
@@ -145,21 +167,25 @@ def _leave_coffee_demo(db: Session, factory: Factory) -> None:
         _add_workshop_camera(db, factory)
     if db.query(Camera).filter(Camera.code == RESTRICTED_CAMERA).first() is None:
         _add_restricted_camera(db, factory)
-    if db.query(Camera).filter(Camera.code == HANDWASH_CAMERA).first() is None:
-        _add_handwash_camera(db, factory)
+    for _, code, add_camera in ADDED_CAMERAS:
+        if db.query(Camera).filter(Camera.code == code).first() is None:
+            add_camera(db, factory)
     db.commit()
 
 
-def _add_handwash_once(db: Session, factory: Factory) -> None:
-    """A database seeded before the hand-wash camera existed gets it on the next start.
+def _add_new_cameras_once(db: Session, factory: Factory) -> None:
+    """A database seeded before one of ADDED_CAMERAS existed gets it on the next start.
 
-    The hand-wash model row marks that this has run, so a hand-wash camera deleted later stays deleted.
+    Each camera's model row marks that this has run, so a camera deleted later stays deleted. The missing ones are
+    listed first: _ensure_models adds every model row at once, and asked after it no camera would be missing.
     """
-    if db.query(AIModel).filter(AIModel.name == HANDWASH_MODEL).first() is not None:
+    missing = [(code, add_camera) for model, code, add_camera in ADDED_CAMERAS if db.query(AIModel).filter(AIModel.name == model).first() is None]
+    if not missing:
         return
     _ensure_models(db, factory)
-    if db.query(Camera).filter(Camera.code == HANDWASH_CAMERA).first() is None:
-        _add_handwash_camera(db, factory)
+    for code, add_camera in missing:
+        if db.query(Camera).filter(Camera.code == code).first() is None:
+            add_camera(db, factory)
     db.commit()
 
 
@@ -214,7 +240,32 @@ def _add_handwash_camera(db: Session, factory: Factory) -> Camera:
     return camera
 
 
-def _rule(factory, camera, zone, name, event_type, condition, duration_ms, severity, extensions: dict | None = None) -> Rule:
+def _add_gate_camera(db: Session, factory: Factory) -> Camera:
+    """One camera inside the gate, looking out at arriving trucks, and three vehicles on the list."""
+    camera = Camera(factory_id=factory.id, code=GATE_CAMERA, name="Gate Camera 01", area="Main gate", stream_type="FILE", stream_url="", enabled=True, ai_fps=10)
+    db.add(camera)
+    db.flush()
+    zone = Zone(factory_id=factory.id, camera_id=camera.id, name="Stop line", zone_type="GATE_LANE", polygon=GATE_STOP)
+    db.add(zone)
+    db.flush()
+    name, event_type, condition, severity = GATE_RULE
+    db.add(_rule(factory, camera, zone, name, event_type, condition, 3000, severity, cooldown_ms=120000))
+    today = datetime.now(FACTORY_TZ).date()
+    for plate, company, days in GATE_VEHICLES:
+        if db.query(Vehicle).filter(Vehicle.factory_id == factory.id, Vehicle.plate == plate).first() is None:
+            db.add(Vehicle(factory_id=factory.id, plate=plate, company=company, valid_until=None if days is None else today + timedelta(days=days)))
+    db.flush()
+    return camera
+
+
+# model row, camera code, how to add it. Cameras that came after the first two, in the order they came.
+ADDED_CAMERAS = [
+    (HANDWASH_MODEL, HANDWASH_CAMERA, _add_handwash_camera),
+    (GATE_MODEL, GATE_CAMERA, _add_gate_camera),
+]
+
+
+def _rule(factory, camera, zone, name, event_type, condition, duration_ms, severity, extensions: dict | None = None, cooldown_ms: int = 30000) -> Rule:
     return Rule(
         factory_id=factory.id,
         camera_id=camera.id,
@@ -223,7 +274,7 @@ def _rule(factory, camera, zone, name, event_type, condition, duration_ms, sever
         event_type=event_type,
         condition_type=condition,
         min_duration_ms=duration_ms,
-        cooldown_ms=30000,
+        cooldown_ms=cooldown_ms,
         grace_ms=1000,
         severity=severity,
         enabled=True,

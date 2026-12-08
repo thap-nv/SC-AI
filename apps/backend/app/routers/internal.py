@@ -5,8 +5,9 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import get_db
+from app.gate import event_out, load_event, record_visit
 from app.models import Camera, Rule, Zone
-from app.schemas import HeartbeatIn, IncidentClose, IncidentCreate
+from app.schemas import GateEventIn, HeartbeatIn, IncidentClose, IncidentCreate
 from app.services import close_incident, create_worker_incident, incident_out, write_live
 
 router = APIRouter(prefix="/api/internal", tags=["internal"])
@@ -87,6 +88,13 @@ def ack_simulate(camera_id: str, db: Session = Depends(get_db), _: None = Depend
 def open_incident(body: IncidentCreate, db: Session = Depends(get_db), _: None = Depends(require_worker)):
     incident, reason = create_worker_incident(db, body)
     return {"id": incident.id, "reason": reason, "incident": incident_out(incident).model_dump(mode="json")}
+
+
+@router.post("/gate-events")
+def gate_event(body: GateEventIn, db: Session = Depends(get_db), _: None = Depends(require_worker)):
+    """Records a visit and says what the list of vehicles makes of it, for the worker to draw."""
+    event, outcome = record_visit(db, body)
+    return {"outcome": outcome, "event": event_out(load_event(db, event.id)).model_dump(mode="json")}
 
 
 @router.post("/incidents/{incident_id}/close")

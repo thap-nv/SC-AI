@@ -8,6 +8,7 @@ export const EVENT_LABELS: Record<string, string> = {
   MACHINE_DANGER_ZONE_INTRUSION: "Machine danger zone",
   PEDESTRIAN_IN_FORKLIFT_ZONE: "Pedestrian in forklift lane",
   HANDWASH_INCOMPLETE: "Hand wash incomplete",
+  VEHICLE_NOT_REGISTERED: "Vehicle not allowed in",
 };
 
 export const ZONE_LABELS: Record<string, string> = {
@@ -18,6 +19,7 @@ export const ZONE_LABELS: Record<string, string> = {
   PRODUCTION_ZONE: "Production zone",
   PACKING_ZONE: "Packing zone",
   HANDWASH_STATION: "Hand-wash station",
+  GATE_LANE: "Gate lane",
 };
 
 export const STATUS_LABELS: Record<string, string> = {
@@ -39,7 +41,27 @@ export const CONDITION_LABELS: Record<string, string> = {
   SHOES_MISSING: "Safety shoes missing",
   MASK_MISSING: "Mask missing",
   HANDWASH_STEPS_MISSING: "WHO hand-washing steps missing",
+  PLATE_NOT_ALLOWED: "Plate not on the list of valid vehicles",
 };
+
+const GATE_REASONS: Record<string, string> = { NOT_REGISTERED: "Not registered", EXPIRED: "Registration expired", BLOCKED: "Blocked" };
+
+// What became of a vehicle at the gate. The guard's decision counts over what the list says. Tones as for Badge.
+export function gateView(event: { result: string; reason?: string | null; decision?: string | null }) {
+  if (event.decision === "APPROVED") return { label: "Approved by the guard", tone: "green" };
+  if (event.decision === "REJECTED") return { label: "Rejected by the guard", tone: "red" };
+  if (event.result === "MATCHED") return { label: "Registered", tone: "green" };
+  if (event.result === "NOT_ALLOWED") return { label: GATE_REASONS[event.reason || ""] || "Not allowed", tone: "red" };
+  return { label: "Waiting for the guard", tone: "slate" };
+}
+
+// 51C12345 as it is painted: 51C-123.45.
+export function formatPlate(plate: string) {
+  const match = /^(\d{2}[A-Z]{1,2}|\d{2}[A-Z]\d)(\d{4,5})$/.exec(plate);
+  if (!match) return plate;
+  const [, series, number] = match;
+  return number.length === 5 ? `${series}-${number.slice(0, 3)}.${number.slice(3)}` : `${series}-${number}`;
+}
 
 export function eventLabel(value: string) {
   return EVENT_LABELS[value] || value;

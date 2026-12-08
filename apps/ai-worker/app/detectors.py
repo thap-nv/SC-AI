@@ -13,6 +13,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from app.drawing import paint_truck
 from app.handpose import build_hand_pose, hand_square, hands_box
 from app.handwash import step_of
 from app.scenes import WASH_STEPS, scripted_objects, scripted_wash
@@ -58,6 +59,9 @@ class DemoDetector:
         for item in scripted_objects(zones, now, hold_inside):
             vehicle = item["class_name"] == "vehicle"
             size = {"forklift": (0.14, 0.16), "car": (0.16, 0.12)}.get(item.get("vehicle_type"), (0.08, 0.24))
+            if item.get("truck"):
+                size = item["truck"]["size"]
+                paint_truck(frame, item["truck"])
             detections.append(
                 {
                     "class_name": item["class_name"],

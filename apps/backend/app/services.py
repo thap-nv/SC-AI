@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
-from app.models import Incident, IncidentEvidence, OperatorFeedback, Rule, Zone
+from app.models import GateEvent, Incident, IncidentEvidence, OperatorFeedback, Rule, Zone
 from app.redis_client import get_redis, publish
 from app.schemas import CameraOut, FeedbackOut, IncidentOut, RuleOut
 from app.storage import put_bytes
@@ -96,7 +96,8 @@ def camera_out(camera, live: dict | None = None) -> CameraOut:
 
 
 def delete_camera_data(db: Session, camera) -> None:
-    """Removes a camera with its zones, rules, incidents, evidence rows and reviews. The caller commits."""
+    """Removes a camera with its zones, rules, gate visits, incidents, evidence rows and reviews. The caller commits."""
+    db.query(GateEvent).filter(GateEvent.camera_id == camera.id).delete(synchronize_session=False)
     incident_ids = [row[0] for row in db.query(Incident.id).filter(Incident.camera_id == camera.id).all()]
     if incident_ids:
         db.query(OperatorFeedback).filter(OperatorFeedback.incident_id.in_(incident_ids)).delete(synchronize_session=False)

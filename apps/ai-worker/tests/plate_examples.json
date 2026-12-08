@@ -1,0 +1,28 @@
+{
+  "normalize": [
+    {"read": "51C-123.45", "plate": "51C12345", "valid": true, "note": "one line"},
+    {"read": "51C\n123.45", "plate": "51C12345", "valid": true, "note": "two lines"},
+    {"read": " 51c 123 45 ", "plate": "51C12345", "valid": true, "note": "lower case and spaces"},
+    {"read": "59X1-234.56", "plate": "59X123456", "valid": true, "note": "motorcycle"},
+    {"read": "51C-1234", "plate": "51C1234", "valid": true, "note": "four digits"},
+    {"read": "51LD-123.45", "plate": "51LD12345", "valid": true, "note": "two series letters"},
+    {"read": "29Đ-123.45", "plate": "29D12345", "valid": true, "note": "Đ is written D"},
+    {"read": "6OC67890", "plate": "60C67890", "valid": true, "note": "O for 0 in the province code"},
+    {"read": "51C1234S", "plate": "51C12345", "valid": true, "note": "S for 5 at the end"},
+    {"read": "61C246BO", "plate": "61C24680", "valid": true, "note": "B for 8 and O for 0 at the end"},
+    {"read": "51812345", "plate": "51B12345", "valid": true, "note": "8 for B in the series"},
+    {"read": "51112345", "plate": "51112345", "valid": false, "note": "no series letter looks like 1"},
+    {"read": "TM-12-34", "plate": "TM1234", "valid": false, "note": "military"},
+    {"read": "BB-82-345", "plate": "BB82345", "valid": false, "note": "military, not turned into a civil plate"},
+    {"read": "SGX1234B", "plate": "SGX1234B", "valid": false, "note": "foreign"},
+    {"read": "61C24", "plate": "61C24", "valid": false, "note": "half hidden"},
+    {"read": "", "plate": "", "valid": false, "note": "nothing read"}
+  ],
+  "distance": [
+    {"a": "51C12345", "b": "51C12345", "distance": 0},
+    {"a": "51C12345", "b": "51C12346", "distance": 1},
+    {"a": "51C12345", "b": "51C1234", "distance": 1},
+    {"a": "51C12345", "b": "51C12354", "distance": 2},
+    {"a": "51C12345", "b": "60C67890", "distance": 7}
+  ]
+}

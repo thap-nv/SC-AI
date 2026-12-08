@@ -9,7 +9,7 @@ from app.config import get_settings
 from app.database import Base, SessionLocal, engine
 from app.logging_utils import configure_logging
 from app.redis_client import get_redis
-from app.routers import auth, catalog, incidents, internal, system
+from app.routers import auth, catalog, gate, incidents, internal, system
 from app.seed import seed
 from app.storage import ensure_bucket
 
@@ -50,6 +50,7 @@ def create_app() -> FastAPI:
     app.include_router(auth.router)
     app.include_router(catalog.router)
     app.include_router(incidents.router)
+    app.include_router(gate.router)
     app.include_router(system.router)
     app.include_router(internal.router)
 

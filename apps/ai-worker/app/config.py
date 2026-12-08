@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     handwash_scale: float = 0.6
     # Hands out of view this long end a wash. See WASH_GAP_S in app/handwash.py.
     handwash_gap_s: float = 1.5
+    # How often the plate at the gate is read. Finding and reading it takes about 50 ms on 2 threads.
+    gate_interval_s: float = 0.2
 
 
 @lru_cache

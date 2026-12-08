@@ -7,7 +7,9 @@ import { ErrorText, SeverityTag, Switch } from "@/components/ui";
 import { api, getUser, Rule, Zone } from "@/lib/api";
 import { CONDITION_LABELS, eventLabel, ZONE_LABELS } from "@/lib/labels";
 
-const TEMPLATES = [
+type Template = { label: string; event_type: string; condition_type: string; severity: string; min_duration_s: number; cooldown_s?: number };
+
+const TEMPLATES: Template[] = [
   { label: "Helmet required", event_type: "HELMET_VIOLATION", condition_type: "HELMET_MISSING", severity: "HIGH", min_duration_s: 2 },
   { label: "Protective clothing required", event_type: "CLOTHING_VIOLATION", condition_type: "CLOTHING_MISSING", severity: "HIGH", min_duration_s: 2 },
   { label: "Mask required", event_type: "MASK_VIOLATION", condition_type: "MASK_MISSING", severity: "MEDIUM", min_duration_s: 2 },
@@ -16,6 +18,7 @@ const TEMPLATES = [
   { label: "Machine danger zone", event_type: "MACHINE_DANGER_ZONE_INTRUSION", condition_type: "PERSON_INSIDE", severity: "CRITICAL", min_duration_s: 1 },
   { label: "Forklift lane", event_type: "PEDESTRIAN_IN_FORKLIFT_ZONE", condition_type: "PERSON_INSIDE", severity: "CRITICAL", min_duration_s: 1 },
   { label: "WHO 6-step hand washing", event_type: "HANDWASH_INCOMPLETE", condition_type: "HANDWASH_STEPS_MISSING", severity: "MEDIUM", min_duration_s: 1.5 },
+  { label: "Registered vehicles only", event_type: "VEHICLE_NOT_REGISTERED", condition_type: "PLATE_NOT_ALLOWED", severity: "HIGH", min_duration_s: 3, cooldown_s: 120 },
 ];
 
 export default function RulesPage() {
@@ -86,11 +89,15 @@ export default function RulesPage() {
     form.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
+  function fillFrom(next: Template) {
+    setName(next.label);
+    setSeconds(next.min_duration_s);
+    setCooldown(next.cooldown_s ?? 30);
+  }
+
   function stopEdit() {
     setEditing(null);
-    setName(chosen.label);
-    setSeconds(chosen.min_duration_s);
-    setCooldown(30);
+    fillFrom(chosen);
   }
 
   async function setEnabled(rule: Rule, enabled: boolean) {
@@ -125,7 +132,7 @@ export default function RulesPage() {
               <p className="text-[12.5px] text-fog-300">{editing.camera_name} · {editing.zone_name} · {eventLabel(editing.event_type)}</p>
             ) : (
               <label className={label}>Template
-                <select className="field-dark" value={template} onChange={(e) => { setTemplate(e.target.value); setName(e.target.value); const next = TEMPLATES.find((item) => item.label === e.target.value); if (next) setSeconds(next.min_duration_s); }}>
+                <select className="field-dark" value={template} onChange={(e) => { setTemplate(e.target.value); const next = TEMPLATES.find((item) => item.label === e.target.value); if (next) fillFrom(next); }}>
                   {TEMPLATES.map((item) => <option key={item.label}>{item.label}</option>)}
                 </select>
               </label>
@@ -139,7 +146,7 @@ export default function RulesPage() {
               </label>
             )}
             <div className="grid grid-cols-2 gap-2.5">
-              <label className={label}>{condition === "HANDWASH_STEPS_MISSING" ? "Min per step (s)" : "Min duration (s)"}<input className="field-dark" type="number" min={0} step={0.1} value={seconds} onChange={(e) => setSeconds(Number(e.target.value))} /></label>
+              <label className={label}>{condition === "HANDWASH_STEPS_MISSING" ? "Min per step (s)" : condition === "PLATE_NOT_ALLOWED" ? "Read for (s)" : "Min duration (s)"}<input className="field-dark" type="number" min={0} step={0.1} value={seconds} onChange={(e) => setSeconds(Number(e.target.value))} /></label>
               <label className={label}>Cooldown (s)<input className="field-dark" type="number" min={0} step={1} value={cooldown} onChange={(e) => setCooldown(Number(e.target.value))} /></label>
             </div>
             <p className="text-xs leading-normal text-fog-500">
@@ -150,12 +157,16 @@ export default function RulesPage() {
                   ? "Opens when a car, truck, bus or motorcycle stays inside the zone. Forklifts are allowed. A vehicle whose type is not known yet does not raise an alert."
                   : condition === "HANDWASH_STEPS_MISSING"
                     ? "Checked once per wash, when the hands leave the sink. Each step must be seen for the minimum time; a step done with each hand needs half of it from each. Steps the model cannot recognise are never reported missing."
+                    : condition === "PLATE_NOT_ALLOWED"
+                    ? "Reads the plate of each vehicle in the zone and looks it up on the Gate page's list. One that is not listed, expired or blocked raises an alert at once. A plate still unclear after this time waits for the guard, and so does one a single character off a listed plate."
                     : "Only a clear “missing” result raises an alert. Unknown, such as a turned-away face or hidden feet, does not."}
             </p>
             {/* What the worker does with cooldown_ms: per person live, per rule on an uploaded video playing over (CameraLoop._quiet_until). */}
             <p className="text-xs leading-normal text-fog-500">
               {condition === "HANDWASH_STEPS_MISSING"
                 ? "Cooldown: every wrong wash is reported. On an uploaded video playing over, at most one per cooldown, counted from the end of the last one reported."
+                : condition === "PLATE_NOT_ALLOWED"
+                ? "Cooldown: the same plate seen again within this time is the same visit, unless the list has changed."
                 : "Cooldown: the same person or vehicle is not alerted again for this long after leaving. On an uploaded video playing over, the rule alerts at most once per cooldown."}{" "}
               0 turns the limit off.
             </p>
