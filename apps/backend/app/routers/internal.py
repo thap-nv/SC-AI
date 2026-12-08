@@ -6,8 +6,8 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.database import get_db
 from app.models import Camera, Rule, Zone
-from app.schemas import HeartbeatIn, IncidentClose, IncidentCreate
-from app.services import close_incident, create_worker_incident, incident_out, write_live
+from app.schemas import HeartbeatIn, IncidentClip, IncidentClose, IncidentCreate
+from app.services import attach_clip, close_incident, create_worker_incident, incident_out, write_live
 
 router = APIRouter(prefix="/api/internal", tags=["internal"])
 
@@ -93,3 +93,8 @@ def open_incident(body: IncidentCreate, db: Session = Depends(get_db), _: None =
 def close(incident_id: str, body: IncidentClose, db: Session = Depends(get_db), _: None = Depends(require_worker)):
     incident = close_incident(db, incident_id, body.ended_at)
     return incident_out(incident).model_dump(mode="json")
+
+
+@router.post("/incidents/{incident_id}/clip")
+def clip(incident_id: str, body: IncidentClip, db: Session = Depends(get_db), _: None = Depends(require_worker)):
+    return incident_out(attach_clip(db, incident_id, body.object_key)).model_dump(mode="json")

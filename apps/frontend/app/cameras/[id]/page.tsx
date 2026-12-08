@@ -5,12 +5,20 @@ import { useParams, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useApp } from "@/components/providers";
 import Shell from "@/components/shell";
-import { Badge, ErrorText, Notice, OutlineButton, PrimaryButton, RecDot, SeverityTag, StatusPill, Switch } from "@/components/ui";
+import { Badge, Checkbox, Drawer, ErrorText, GhostButton, Notice, OutlineButton, PrimaryButton, RecDot, SeverityTag, StatusPill, Switch } from "@/components/ui";
 import { api, Camera, getUser, imageUrl, Incident, Rule } from "@/lib/api";
 import { useIncidentEvents } from "@/lib/live";
-import { BEAN_LABELS, COFFEE_STAGE_LABELS, eventLabel, formatTime } from "@/lib/labels";
+import { eventLabel, formatTime } from "@/lib/labels";
 
-type Check = { text: string; state: "violation" | "ok" | "unknown" };
+// item is helmet, clothing, shoes, mask, zone for a zone breach, or step1 to step6 for a WHO hand-washing step.
+type Check = { item?: string; text: string; state: "violation" | "ok" | "unknown" };
+
+const ITEM_NAMES: Record<string, string> = { helmet: "Helmet", clothing: "Clothing", shoes: "Shoes", mask: "Mask" };
+const CHECK_CHIPS: Record<Check["state"], { mark: string; style: string }> = {
+  violation: { mark: "✗", style: "bg-[#5A1E17] text-[#F4B7AC]" },
+  ok: { mark: "✓", style: "bg-[#2E4A35] text-[#B9DDBF]" },
+  unknown: { mark: "?", style: "bg-ink-edge text-husk-300" },
+};
 
 type ZoneState = { id: string; name: string; state: string; shift_pct: number };
 
@@ -26,19 +34,11 @@ const ZONE_STATES: Record<string, { label: (zone: ZoneState) => string; tone: st
 const PAUSED_STATES = new Set(["VIEW_CHANGED", "OUT_OF_VIEW"]);
 const LIVE = new Set(["ONLINE", "AI_PROCESSING"]);
 
-type CoffeeLine = {
-  zone_id: string;
-  name: string;
-  stage: string;
-  total: number;
-  window_total: number;
-  defects: number;
-  defect_rate: number;
-  by_class: Record<string, number>;
-  in_frame: number;
-};
-
-type Track = { track_id: string; class_name: string; confidence: number; hairnet?: string; uniform?: string; checks?: Check[] };
+// ppe: helmet, clothing, shoes, mask → YES | NO | UNKNOWN
+// vehicle_type for a vehicle: car, truck, bus, motorcycle or forklift.
+// class_name hands is a wash under way at a sink; wash_s is how long the hands have been washing, person_id the
+// door camera's number for whoever stands at the tap.
+type Track = { track_id: string; class_name: string; confidence: number; ppe?: Record<string, string>; vehicle_type?: string | null; checks?: Check[]; wash_s?: number | null; person_id?: string | null };
 
 type Live = {
   status: string;
@@ -50,15 +50,25 @@ type Live = {
   source_state?: string;
   tracks: Track[];
   zones?: ZoneState[];
-  coffee?: CoffeeLine[];
 };
 
-// How a tracked person reads in the "People in view" card.
+// How a tracked person or vehicle reads in the "In view" card.
 function verdict(track: Track) {
   const checks = track.checks || [];
   if (checks.some((check) => check.state === "violation")) return { chip: "Violation", box: "border-[#C8372A]", style: "bg-[#5A1E17] text-[#F4B7AC]" };
-  if (checks.length && checks.every((check) => check.state === "ok")) return { chip: "Compliant", box: "border-leaf-600", style: "bg-[#2E4A35] text-[#B9DDBF]" };
-  return { chip: "Not checked", box: "border-husk-500", style: "bg-ink-edge text-husk-300" };
+  const hands = track.class_name === "hands";
+  if (checks.length && checks.every((check) => check.state === "ok")) return { chip: hands ? "All steps done" : track.class_name === "person" ? "Compliant" : "Allowed", box: "border-leaf-600", style: "bg-[#2E4A35] text-[#B9DDBF]" };
+  return { chip: hands ? "Washing" : "Not checked", box: "border-gold-500", style: "bg-ink-edge text-husk-300" };
+}
+
+function trackName(track: Track) {
+  if (track.class_name === "person") return `Person ${track.track_id}`;
+  if (track.class_name === "hands") return `${track.person_id ? `#${track.person_id} · ` : ""}Hand wash · ${track.wash_s ?? 0}s`;
+  return `${vehicleName(track.vehicle_type)} ${track.track_id}`;
+}
+
+function vehicleName(type?: string | null) {
+  return type ? type.charAt(0).toUpperCase() + type.slice(1) : "Vehicle";
 }
 
 export default function CameraDetailPage() {
@@ -73,12 +83,20 @@ export default function CameraDetailPage() {
   const [ruleCount, setRuleCount] = useState(0);
   const [now, setNow] = useState<Date | null>(null);
   const [error, setError] = useState("");
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsError, setSettingsError] = useState("");
   const [message, setMessage] = useState("");
   const [role, setRole] = useState("");
   const [fpsDraft, setFpsDraft] = useState<number | null>(null);
   const [upload, setUpload] = useState("");
+  const [canFullscreen, setCanFullscreen] = useState(false);
+  const [toggling, setToggling] = useState(false);
   const fpsTimer = useRef<ReturnType<typeof setTimeout>>();
-  useEffect(() => setRole(getUser()?.role || ""), []);
+  const stage = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    setRole(getUser()?.role || "");
+    setCanFullscreen(Boolean(document.fullscreenEnabled));
+  }, []);
   useEffect(() => {
     if (camera) setFpsDraft(camera.ai_fps);
   }, [camera?.id, camera?.ai_fps]);
@@ -143,29 +161,37 @@ export default function CameraDetailPage() {
   async function uploadVideo(file: File) {
     const body = new FormData();
     body.append("file", file);
-    setError("");
+    setSettingsError("");
     setUpload(`Uploading ${file.name}…`);
     try {
       const updated = await api<Camera>(`/api/cameras/${params.id}/video`, { method: "POST", body });
       setCamera(updated);
       setUpload(file.name);
-      setMessage("Video saved. The worker will loop it as this camera.");
+      setMessage("Video saved. The worker will loop it as this camera. Zones stay where they were drawn; check them in Draw zones against the new view.");
     } catch (err) {
       setUpload("");
-      setError(err instanceof Error ? err.message : "Upload failed");
+      setSettingsError(err instanceof Error ? err.message : "Upload failed");
     }
   }
 
-  async function save(partial: Partial<Camera>) {
-    setError("");
+  // report shows the error where the change was made: in the settings drawer, or on the page for the header switch.
+  async function save(partial: Partial<Camera>, report = setSettingsError) {
+    report("");
     try {
       const updated = await api<Camera>(`/api/cameras/${params.id}`, { method: "PATCH", body: JSON.stringify(partial) });
       setCamera(updated);
       return updated;
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save camera settings");
+      report(err instanceof Error ? err.message : "Could not save camera settings");
       return null;
     }
+  }
+
+  async function setEnabled(enabled: boolean) {
+    setToggling(true);
+    const updated = await save({ enabled }, setError);
+    setToggling(false);
+    if (updated) toast(enabled ? "Camera enabled · processing frames again" : "Camera disabled · no frames processed, no alerts raised");
   }
 
   // The slider saves once it settles, not on every step.
@@ -186,235 +212,266 @@ export default function CameraDetailPage() {
 
   function simulate() {
     api(`/api/cameras/${params.id}/simulate`, { method: "POST" })
-      .then(() => toast("Simulation queued · a person will stand inside the zones for a few seconds"))
+      .then(() => toast("Simulation queued · people will stand inside the zones for a few seconds"))
       .catch((err) => setError(err.message));
   }
 
-  const isLive = camera ? LIVE.has(camera.status) : false;
+  function closeSettings() {
+    setSettingsOpen(false);
+    setSettingsError("");
+    setMessage("");
+  }
+
+  // Status from the live poll, every second: the camera record is read on load and after a change, so turned on
+  // it still said Offline while frames were being processed.
+  const isLive = LIVE.has(live?.status || camera?.status || "");
   const pausedZones = (live?.zones || []).filter((zone) => PAUSED_STATES.has(zone.state));
   const tracks = live?.tracks || [];
-  const people = tracks.filter((track) => track.class_name === "person");
-  const violations = people.filter((track) => verdict(track).chip === "Violation").length;
+  const violations = tracks.filter((track) => verdict(track).chip === "Violation").length;
+  // A fixed order, by id, so rows do not swap places every second as verdicts change. Vehicles go last.
+  const ordered = [...tracks].sort((a, b) => Number(a.class_name !== "person") - Number(b.class_name !== "person") || a.track_id.localeCompare(b.track_id, undefined, { numeric: true }));
   const clock = now ? formatTime(now) : "";
+  // Label, value, hover hint. Measured and target FPS share one entry so the row stays on one line on a laptop screen.
   const stats = [
-    ["Measured", `${live?.ai_fps ?? 0} FPS`],
-    ["Target", `${camera?.ai_fps ?? "—"} FPS`],
-    ["Inference", `${Math.round(live?.inference_ms || 0)} ms`],
-    ["Frames", String(live?.frames_processed ?? 0)],
-    ["Dropped", String(live?.dropped_frames ?? 0)],
+    ["AI FPS", `${live?.ai_fps ?? 0} / ${camera?.ai_fps ?? "—"}`, "Measured / target frames per second"],
+    ["Inference", `${Math.round(live?.inference_ms || 0)} ms`, "Time the detector takes per frame"],
+    ["Frames", String(live?.frames_processed ?? 0), "Frames processed"],
+    ["Dropped", String(live?.dropped_frames ?? 0), "Frames skipped to keep up"],
   ];
 
   return (
     <Shell
       title={camera?.name || "Camera"}
       back={{ href: "/cameras", label: "Cameras" }}
+      dense
+      subtitle={
+        camera ? (
+          <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            {/* An admin turns the camera on and off right on its status, where the result shows; others see the status alone.
+                Off is amber: a safety camera that watches nothing should catch the eye. */}
+            {admin ? (
+              <span className={`inline-flex items-center gap-2 rounded-full py-px pl-px pr-3 text-xs font-semibold ${!camera.enabled ? "bg-[#F6E8CD] text-[#7A4F0B]" : isLive ? "bg-leaf-50 text-leaf-700" : "bg-well text-husk-700"}`}>
+                <Switch checked={camera.enabled} onChange={setEnabled} label={camera.enabled ? "Disable camera" : "Enable camera"} size="sm" disabled={toggling} />
+                {camera.enabled ? (isLive ? "Camera on · Live" : "Camera on · Offline") : "Camera off"}
+              </span>
+            ) : (
+              <span className={`inline-flex items-center gap-[7px] rounded-full px-2.5 py-1 text-xs font-semibold ${isLive ? "bg-leaf-50 text-leaf-700" : "bg-well text-husk-700"}`}>
+                <span className="h-[7px] w-[7px] rounded-full bg-current" />
+                {camera.enabled ? (isLive ? "Live" : "Offline") : "Disabled"}
+              </span>
+            )}
+            {/* Each fact stays whole when the line wraps on a phone. */}
+            <span className="flex flex-wrap gap-x-1.5 font-mono text-[12.5px] text-bark-500">
+              {[camera.code, camera.area, `${ruleCount} ${ruleCount === 1 ? "rule" : "rules"}`].map((fact, index) => (
+                <span key={index} className="whitespace-nowrap">{index ? "· " : ""}{fact}</span>
+              ))}
+            </span>
+          </span>
+        ) : null
+      }
       actions={
         <>
           <OutlineButton onClick={() => router.push(`/cameras/${params.id}/zones`)}>Draw zones</OutlineButton>
-          {canReview ? <PrimaryButton onClick={simulate}>Simulate an incident</PrimaryButton> : null}
+          {canReview ? (
+            <PrimaryButton onClick={simulate}>
+              <span className="sm:hidden">Simulate</span>
+              <span className="hidden sm:inline">Simulate an incident</span>
+            </PrimaryButton>
+          ) : null}
+          {admin && camera ? (
+            <GhostButton onClick={() => setSettingsOpen(true)} aria-label="Camera settings" className="flex items-center justify-center gap-2 px-3.5 py-[10px]">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="h-[18px] w-[18px] shrink-0" aria-hidden="true">
+                <path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h9M17 18h3" />
+                <circle cx="15" cy="6" r="2" />
+                <circle cx="9" cy="12" r="2" />
+                <circle cx="15" cy="18" r="2" />
+              </svg>
+              <span className="hidden sm:inline">Settings</span>
+            </GhostButton>
+          ) : null}
         </>
       }
     >
-      <div className="-mt-1.5 flex flex-wrap items-center gap-3">
-        {camera ? (
-          <span className={`inline-flex items-center gap-[7px] rounded-full px-2.5 py-1 text-xs font-semibold ${isLive ? "bg-leaf-50 text-leaf-700" : "bg-well text-husk-700"}`}>
-            <span className="h-[7px] w-[7px] rounded-full bg-current" />
-            {camera.enabled ? (isLive ? "Live" : "Offline") : "Disabled"}
-          </span>
-        ) : null}
-        <span className="font-mono text-[12.5px] text-bark-500">{camera?.code} · {camera?.area} · {camera?.ai_fps} FPS · {ruleCount} {ruleCount === 1 ? "rule" : "rules"}</span>
-      </div>
       {error ? <ErrorText>{error}</ErrorText> : null}
-      {message ? <Notice>{message}</Notice> : null}
 
-      <div className="flex flex-wrap items-start gap-5">
-        <div className="flex min-w-0 flex-[999_1_560px] flex-col gap-5">
-          <section className="panel flex flex-col gap-3.5 p-4">
-            <div className="flex flex-wrap items-center gap-3 px-1">
-              <h2 className="flex-1 text-base font-semibold">Camera view</h2>
-              <span className="flex items-center gap-2.5 text-[13px] font-medium text-bark-600">
-                Show AI overlay
-                <Switch checked={overlay} onChange={setOverlay} label="Show AI overlay" size="sm" tone="gold" />
-              </span>
-            </div>
-            {pausedZones.length ? (
-              <div className="rounded-lg bg-crimson-50 px-3 py-2 text-sm text-crimson-700">
-                {pausedZones.map((zone) => zone.name).join(", ")} {pausedZones.length === 1 ? "is" : "are"} paused because the camera no longer shows {pausedZones.length === 1 ? "it" : "them"}. Rules there resume when the view matches again, or <Link href={`/cameras/${params.id}/zones`} className="underline">redraw</Link> for the new view.
-              </div>
-            ) : null}
-            <div className="relative aspect-video overflow-hidden rounded-lg bg-ink">
-              {frame ? (
-                <img src={frame} alt="Latest camera frame" className={`absolute inset-0 h-full w-full object-contain transition-[filter] duration-300 ${camera?.enabled === false ? "brightness-[.72] grayscale-[.6]" : ""}`} />
-              ) : (
-                <div className="absolute inset-0 grid place-items-center bg-stripes font-mono text-xs text-husk-500">waiting for the first frame · {camera?.code}</div>
-              )}
-              {isLive && overlay && frame ? (
-                <span className="pointer-events-none absolute inset-x-0 hidden h-0.5 bg-gradient-to-r from-transparent via-gold-300/85 to-transparent shadow-[0_0_12px_rgba(227,190,116,.6)] motion-safe:block motion-safe:animate-scan" aria-hidden="true" />
-              ) : null}
-              <span className="absolute bottom-3 left-3 flex items-center gap-2 rounded bg-ink/80 px-2.5 py-[5px] font-mono text-[11px] text-husk-100">
-                {isLive ? <RecDot /> : null}
-                <span>{camera?.code}</span>
-                <span className="text-gold-500">◆</span>
-                <span>{clock}</span>
-              </span>
-              {camera?.enabled === false ? (
-                <div className="pointer-events-none absolute inset-0 grid place-items-center">
-                  <span className="rounded-lg border border-gold-500/40 bg-ink/85 px-4 py-2.5 text-[13px] font-medium text-gold-200">Camera disabled · showing last frame</span>
-                </div>
-              ) : null}
-            </div>
-            <dl className="grid grid-cols-[repeat(auto-fit,minmax(104px,1fr))] gap-px overflow-hidden rounded-lg border border-line-muted bg-line-muted">
-              {stats.map(([label, value]) => (
-                <div key={label} className="flex flex-col gap-0.5 bg-cream px-3 py-2.5">
-                  <dt className="text-[11px] uppercase tracking-[0.06em] text-bark-400">{label}</dt>
-                  <dd className="font-mono text-sm font-medium text-bark-800">{value}</dd>
+      {/* Wide screen: the view on the left, sized to fit the screen height; the side column takes exactly the view's height and scrolls inside.
+          Stacked: the view, then people and vehicles, zones and recent alerts. */}
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_340px] 2xl:grid-cols-[minmax(0,1fr)_380px]">
+        <section className="panel flex min-w-0 flex-col gap-2.5 p-3 xl:self-start">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 px-1">
+            {/* On a phone the figures take a line of their own, two to a row, and the controls sit under them on the right. */}
+            <dl className="grid flex-1 basis-full grid-cols-2 items-baseline gap-x-4 gap-y-1 sm:flex sm:basis-0 sm:flex-wrap">
+              {stats.map(([label, value, hint]) => (
+                <div key={label} title={hint} className="flex items-baseline gap-1.5 whitespace-nowrap">
+                  <dt className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-bark-400">{label}</dt>
+                  <dd className="font-mono text-[13px] font-medium text-bark-800">{value}</dd>
                 </div>
               ))}
             </dl>
-          </section>
-
-          <section className="panel overflow-hidden">
-            <div className="flex items-center px-5 pb-3 pt-4">
-              <h2 className="flex-1 text-[15px] font-semibold">Recent alerts on this camera</h2>
-              <Link href={`/incidents?camera_id=${params.id}`} className="link text-[13px]">All →</Link>
-            </div>
-            {recent.length === 0 ? <p className="border-t border-line-soft px-5 pb-[18px] pt-3.5 text-[13px] text-bark-500">No alerts from this camera yet.</p> : null}
-            {recent.map((item) => (
-              <button key={item.id} onClick={() => openIncident(item.id)} className="flex w-full flex-wrap items-center gap-x-3.5 gap-y-1.5 rounded-none border-t border-line-soft bg-transparent px-5 py-[11px] text-left text-bark-800 hover:bg-gold-50">
-                <span className="w-[72px] font-mono text-[12.5px] text-gold-700">{formatTime(item.started_at)}</span>
-                <span className="min-w-0 flex-[1_1_180px] text-[13.5px] font-medium">
-                  {eventLabel(item.event_type)} <span className="font-normal text-bark-400">· {item.zone_name || "—"}</span>
-                </span>
-                <span className="flex items-center gap-2.5">
-                  <SeverityTag severity={item.severity} />
-                  <StatusPill status={item.status} />
-                </span>
+            <span className="ml-auto flex items-center gap-2.5 whitespace-nowrap text-[13px] font-medium text-bark-600">
+              AI overlay
+              <Switch checked={overlay} onChange={setOverlay} label="Show AI overlay" size="sm" tone="gold" />
+            </span>
+            {canFullscreen ? (
+              <button type="button" onClick={() => stage.current?.requestFullscreen().catch(() => undefined)} aria-label="Full screen" title="Full screen" className="grid h-8 w-8 place-items-center border border-line bg-surface p-0 text-bark-600 hover:bg-paper">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4" aria-hidden="true">
+                  <path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" />
+                </svg>
               </button>
-            ))}
-          </section>
-        </div>
-
-        <div className="flex min-w-0 max-w-full flex-[1_1_300px] flex-col gap-5">
-          <section className="panel-dark flex flex-col gap-3.5 p-5">
-            <div className="pointer-events-none absolute -right-12 -top-12 h-36 w-36 rounded-full bg-rays-soft" aria-hidden="true" />
-            <div className="relative flex items-baseline gap-2.5">
-              <h2 className="flex-1 text-base font-semibold text-husk-50">People in view</h2>
-              <span className="font-display text-2xl font-semibold text-gold-300">{people.length}</span>
-            </div>
-            {tracks.length === 0 ? <p className="text-[13.5px] text-husk-300">No person detected on the latest frame.</p> : null}
-            {tracks.map((track) => {
-              const person = track.class_name === "person";
-              const view = person ? verdict(track) : null;
-              const status = person ? (track.checks?.length ? track.checks.map((check) => check.text).join(" · ") : "Not in a zone with a rule") : "Vehicle";
-              return (
-                <div key={track.track_id + track.class_name} className="relative flex items-center gap-3 rounded-lg border border-ink-edge bg-ink-raised p-3">
-                  <span className={`grid h-[34px] w-[34px] shrink-0 place-items-center rounded-md border-2 font-mono text-[11px] text-husk-100 ${view?.box || "border-gold-500"}`}>{track.track_id}</span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-semibold text-husk-50">{person ? `Person ${track.track_id}` : `Forklift ${track.track_id}`}</span>
-                    <span className="block text-[12.5px] text-husk-300">{status} · {Math.round((track.confidence || 0) * 100)}% confidence</span>
-                  </span>
-                  {view ? <span className={`whitespace-nowrap rounded-full px-2.5 py-[3px] text-[11.5px] font-semibold ${view.style}`}>{view.chip}</span> : null}
-                </div>
-              );
-            })}
-            <p className="relative font-mono text-[11px] leading-relaxed text-husk-500">
-              {camera?.enabled === false ? "Camera disabled — detections are from the last frame received." : `Latest frame · ${clock} · ${violations} ${violations === 1 ? "violation" : "violations"}`}
-            </p>
-          </section>
-
-          {live?.coffee?.length ? (
-            <section className="panel p-5">
-              <h2 className="text-base font-semibold">Coffee on the belt</h2>
-              <div className="mt-3 space-y-3">
-                {live.coffee.map((line) => (
-                  <div key={line.zone_id} className="rounded-lg bg-cream px-3 py-2.5 text-sm">
-                    <div className="font-semibold">{line.name}</div>
-                    <div className="text-bark-500">{COFFEE_STAGE_LABELS[line.stage] || line.stage}</div>
-                    <div className="mt-1 font-mono text-[12.5px]">{line.total} counted · {line.in_frame} in frame{line.stage === "count" ? "" : ` · ${Math.round((line.defect_rate || 0) * 100)}% defects in the last ${line.window_total}`}</div>
-                    <div className="mt-1.5 flex flex-wrap gap-1">
-                      {Object.entries(line.by_class || {}).map(([name, count]) => (
-                        <Badge key={name} value={`${BEAN_LABELS[name] || name} ${count}`} tone={name === "good" || name === "bean" ? "green" : "red"} />
-                      ))}
-                    </div>
-                  </div>
-                ))}
+            ) : null}
+          </div>
+          {/* 284px is everything else on the screen above and below the view (top bar, header, this toolbar, padding), so the whole panel fits without scrolling. */}
+          <div ref={stage} className="relative aspect-video w-full overflow-hidden rounded-lg bg-ink md:max-h-[calc(100dvh-284px)] md:min-h-[240px]">
+            {frame ? (
+              <img src={frame} alt="Latest camera frame" className={`absolute inset-0 h-full w-full object-contain transition-[filter] duration-300 ${camera?.enabled === false ? "brightness-[.72] grayscale-[.6]" : ""}`} />
+            ) : (
+              <div className="absolute inset-0 grid place-items-center bg-stripes font-mono text-xs text-husk-500">waiting for the first frame · {camera?.code}</div>
+            )}
+            {isLive && overlay && frame ? (
+              <span className="pointer-events-none absolute inset-x-0 hidden h-0.5 bg-gradient-to-r from-transparent via-gold-300/85 to-transparent shadow-[0_0_12px_rgba(227,190,116,.6)] motion-safe:block motion-safe:animate-scan" aria-hidden="true" />
+            ) : null}
+            {pausedZones.length ? (
+              <div className="absolute inset-x-3 top-3 rounded-lg bg-crimson-600/95 px-3 py-2 text-[13px] text-[#FFF3EE] shadow-[0_6px_20px_rgba(23,17,12,.3)]">
+                {pausedZones.map((zone) => zone.name).join(", ")} {pausedZones.length === 1 ? "is" : "are"} paused because the camera no longer shows {pausedZones.length === 1 ? "it" : "them"}. Rules there resume when the view matches again, or <Link href={`/cameras/${params.id}/zones`} className="font-semibold underline">redraw</Link> for the new view.
               </div>
-            </section>
-          ) : null}
+            ) : null}
+            <span className="absolute bottom-3 left-3 flex items-center gap-2 rounded bg-ink/80 px-2.5 py-[5px] font-mono text-[11px] text-husk-100">
+              {isLive ? <RecDot /> : null}
+              <span>{camera?.code}</span>
+              <span className="text-gold-500" aria-hidden="true">◆</span>
+              <span>{clock}</span>
+            </span>
+            {camera?.enabled === false ? (
+              <div className="pointer-events-none absolute inset-0 grid place-items-center">
+                <span className="rounded-lg border border-gold-500/40 bg-ink/85 px-4 py-2.5 text-[13px] font-medium text-gold-200">Camera disabled · showing last frame</span>
+              </div>
+            ) : null}
+          </div>
+        </section>
 
-          {live?.zones?.length ? (
-            <section className="panel p-5">
-              <h2 className="text-base font-semibold">Zones</h2>
-              <ul className="mt-3 space-y-2 text-sm">
-                {live.zones.map((zone) => {
-                  const state = ZONE_STATES[zone.state] || ZONE_STATES.UNVERIFIED;
+        <div className="relative min-w-0 xl:min-h-[420px]">
+          <div className="flex flex-col gap-4 xl:absolute xl:inset-0 xl:overflow-y-auto">
+            <section className="panel-dark flex shrink-0 flex-col gap-3 p-4 xl:min-h-[200px] xl:flex-1 xl:shrink">
+              <div className="pointer-events-none absolute -right-12 -top-12 h-36 w-36 rounded-full bg-rays-soft" aria-hidden="true" />
+              <div className="relative flex items-baseline gap-2.5">
+                <h2 className="flex-1 text-[15px] font-semibold text-husk-50">People and vehicles</h2>
+                <span className="font-display text-2xl font-semibold leading-none text-gold-300">{tracks.length}</span>
+              </div>
+              {/* Stacked, a fixed cap that scrolls; in the side column it takes whatever height is left, so people coming and going never move the panels below. */}
+              <div className="relative -mr-2 flex max-h-[300px] flex-col gap-2 overflow-y-auto pr-2 [scrollbar-gutter:stable] xl:max-h-none xl:min-h-0 xl:flex-1">
+                {tracks.length === 0 ? <p className="text-[13.5px] text-husk-300">No person detected on the latest frame.</p> : null}
+                {ordered.map((track) => {
+                  const view = verdict(track);
+                  const checks = track.checks || [];
                   return (
-                    <li key={zone.id} className="flex flex-wrap items-center justify-between gap-2">
-                      <span>{zone.name}</span>
-                      <Badge value={state.label(zone)} tone={state.tone} />
-                    </li>
+                    <div key={track.track_id + track.class_name} className="shrink-0 rounded-lg border border-ink-edge bg-ink-raised px-3 py-2.5">
+                      <div className="flex items-center gap-2.5">
+                        <span className={`grid h-6 min-w-[30px] shrink-0 place-items-center rounded border-2 px-1 font-mono text-[11px] text-husk-100 ${view?.box || "border-gold-500"}`}>{track.track_id}</span>
+                        <span className="truncate text-sm font-semibold text-husk-50">{trackName(track)}</span>
+                        <span className="font-mono text-[11px] text-husk-500">{Math.round((track.confidence || 0) * 100)}%</span>
+                        {view ? <span className={`ml-auto whitespace-nowrap rounded-full px-2 py-[2px] text-[11px] font-semibold ${view.style}`}>{view.chip}</span> : null}
+                      </div>
+                      {checks.length ? (
+                        <div className="mt-2 flex flex-wrap gap-1">
+                          {checks.map((check) => (
+                            <span key={check.text} title={check.text} className={`whitespace-nowrap rounded px-1.5 py-[2px] text-[11.5px] font-semibold ${CHECK_CHIPS[check.state].style}`}>
+                              {CHECK_CHIPS[check.state].mark} {check.item && ITEM_NAMES[check.item] ? ITEM_NAMES[check.item] : check.text}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="mt-1.5 text-[12.5px] text-husk-300">Not in a zone with a rule</div>
+                      )}
+                    </div>
                   );
                 })}
-              </ul>
-            </section>
-          ) : null}
-
-          {admin && camera ? (
-            <section className="panel flex flex-col gap-4 p-5">
-              <h2 className="text-base font-semibold">Camera settings</h2>
-              <div className="flex items-center gap-3 rounded-[10px] bg-sand px-3.5 py-3">
-                <div className="flex-1">
-                  <div className="text-sm font-semibold">Enable camera</div>
-                  <div className="text-xs text-bark-500">{camera.enabled ? "Processing frames now" : "Not processing frames"}</div>
-                </div>
-                <Switch checked={camera.enabled} onChange={(enabled) => save({ enabled })} label="Enable camera" />
               </div>
-              <label className="flex flex-col gap-2">
-                <span className="flex items-baseline">
-                  <span className="flex-1 text-[13px] font-semibold">AI FPS</span>
-                  <span className="font-mono text-[13px] text-gold-700">{fpsDraft ?? camera.ai_fps} / 30</span>
-                </span>
-                <input type="range" min={1} max={30} value={fpsDraft ?? camera.ai_fps} onChange={(e) => changeFps(Number(e.target.value))} />
-                <span className="text-xs leading-normal text-bark-400">Measured FPS is how fast this machine is actually running.</span>
-              </label>
-              <label className="flex flex-col gap-1.5">
-                <span className="text-[13px] font-semibold">RTSP or file key</span>
-                <input key={camera.stream_url || "none"} className="font-mono text-[12.5px]" defaultValue={camera.stream_url || ""} onBlur={(e) => { if (e.target.value !== (camera.stream_url || "")) save({ stream_url: e.target.value }); }} />
-              </label>
-              <label className="flex flex-col gap-1.5">
-                <span className="text-[13px] font-semibold">Assigned worker</span>
-                <input defaultValue={camera.assigned_worker || ""} placeholder="Blank = any worker" onBlur={(e) => { if (e.target.value !== (camera.assigned_worker || "")) save({ assigned_worker: e.target.value || null } as Partial<Camera>); }} />
-              </label>
-              <button
-                type="button"
-                role="checkbox"
-                aria-checked={Boolean(camera.multi_view)}
-                onClick={() => save({ multi_view: !camera.multi_view })}
-                className="flex items-start gap-3 rounded-none bg-transparent p-0 text-left font-normal text-bark-800"
-              >
-                <span className={`mt-px grid h-[18px] w-[18px] shrink-0 place-items-center rounded border-[1.5px] text-xs font-bold text-surface ${camera.multi_view ? "border-gold-600 bg-gold-600" : "border-[#C9B99F] bg-surface"}`}>{camera.multi_view ? "✓" : ""}</span>
-                <span className="flex flex-col gap-[3px]">
-                  <span className="text-[13.5px] font-semibold">Camera has several views</span>
-                  <span className="text-xs leading-normal text-bark-400">For PTZ presets. Zones lock to one view; only the matching view is checked. Leave off for a fixed camera.</span>
-                </span>
-              </button>
-              <label
-                className="flex cursor-pointer flex-col items-center gap-1 rounded-[10px] border-[1.5px] border-dashed border-[#D9C7A6] bg-cream p-[18px] text-center transition-colors hover:border-gold-600 hover:bg-[#F8F0E2]"
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  const file = e.dataTransfer.files?.[0];
-                  if (file) uploadVideo(file);
-                }}
-              >
-                <input type="file" accept="video/mp4,.mp4" className="hidden" onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) uploadVideo(file); }} />
-                <span className="text-[13.5px] font-semibold text-[#7A520C]">Upload MP4</span>
-                <span className="text-xs text-bark-400">{upload || "Drop a file here or click to browse"}</span>
-              </label>
+              <p className="relative font-mono text-[11px] leading-relaxed text-husk-500">
+                {camera?.enabled === false ? "Camera disabled — detections are from the last frame received." : `Latest frame · ${clock} · ${violations} ${violations === 1 ? "violation" : "violations"}`}
+              </p>
             </section>
-          ) : null}
+
+            {live?.zones?.length ? (
+              <section className="panel shrink-0 px-4 py-3.5">
+                <h2 className="text-[15px] font-semibold">Zones</h2>
+                <ul className="mt-2.5 space-y-2 text-[13.5px]">
+                  {live.zones.map((zone) => {
+                    const state = ZONE_STATES[zone.state] || ZONE_STATES.UNVERIFIED;
+                    return (
+                      <li key={zone.id} className="flex flex-wrap items-center justify-between gap-2">
+                        <span>{zone.name}</span>
+                        <Badge value={state.label(zone)} tone={state.tone} />
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            ) : null}
+
+            <section className="panel shrink-0 overflow-hidden">
+              <div className="flex items-center px-4 pb-2.5 pt-3.5">
+                <h2 className="flex-1 text-[15px] font-semibold">Recent alerts</h2>
+                <Link href={`/incidents?camera_id=${params.id}`} className="link text-[13px]">All →</Link>
+              </div>
+              {recent.length === 0 ? <p className="border-t border-line-soft px-4 pb-4 pt-3 text-[13px] text-bark-500">No alerts from this camera yet.</p> : null}
+              {/* Two lines a row, so it fits the side column: what and how bad, then when, where and the review status. */}
+              {recent.map((item) => (
+                <button key={item.id} onClick={() => openIncident(item.id)} className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 rounded-none border-t border-line-soft bg-transparent px-4 py-2.5 text-left font-normal text-bark-800 hover:bg-gold-50">
+                  <span className="truncate text-[13.5px] font-medium">{eventLabel(item.event_type)}</span>
+                  <span className="justify-self-end"><SeverityTag severity={item.severity} /></span>
+                  <span className="truncate text-[12.5px] text-bark-500">
+                    <span className="font-mono text-gold-700">{formatTime(item.started_at)}</span> · {item.zone_name || "—"}
+                  </span>
+                  <span className="justify-self-end"><StatusPill status={item.status} /></span>
+                </button>
+              ))}
+            </section>
+          </div>
         </div>
       </div>
+
+      {settingsOpen && admin && camera ? (
+        <Drawer title="Camera settings" onClose={closeSettings}>
+          {settingsError ? <ErrorText>{settingsError}</ErrorText> : null}
+          {message ? <Notice>{message}</Notice> : null}
+          <label className="flex flex-col gap-2">
+            <span className="flex items-baseline">
+              <span className="flex-1 text-[13px] font-semibold">AI FPS</span>
+              <span className="font-mono text-[13px] text-gold-700">{fpsDraft ?? camera.ai_fps} / 30</span>
+            </span>
+            <input type="range" min={1} max={30} value={fpsDraft ?? camera.ai_fps} onChange={(e) => changeFps(Number(e.target.value))} />
+            <span className="text-xs leading-normal text-bark-400">Measured FPS is how fast this machine is actually running: {live?.ai_fps ?? 0} FPS now.</span>
+          </label>
+          {/* Enter saves as leaving the field does; Escape closes the drawer and drops the edit. */}
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[13px] font-semibold">RTSP or file key</span>
+            <input key={camera.stream_url || "none"} className="font-mono text-[12.5px]" defaultValue={camera.stream_url || ""} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} onBlur={(e) => { if (e.target.value !== (camera.stream_url || "")) save({ stream_url: e.target.value }); }} />
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[13px] font-semibold">Assigned worker</span>
+            <input defaultValue={camera.assigned_worker || ""} placeholder="Blank = any worker" onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} onBlur={(e) => { if (e.target.value !== (camera.assigned_worker || "")) save({ assigned_worker: e.target.value || null } as Partial<Camera>); }} />
+          </label>
+          <Checkbox
+            checked={Boolean(camera.multi_view)}
+            onChange={(next) => save({ multi_view: next })}
+            label="Camera has several views"
+            hint="For PTZ presets. Zones lock to one view; only the matching view is checked. Leave off for a fixed camera."
+          />
+          <label
+            className="flex cursor-pointer flex-col items-center gap-1 rounded-[10px] border-[1.5px] border-dashed border-[#D9C7A6] bg-cream p-[18px] text-center transition-colors hover:border-gold-600 hover:bg-[#F8F0E2]"
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault();
+              const file = e.dataTransfer.files?.[0];
+              if (file) uploadVideo(file);
+            }}
+          >
+            <input type="file" accept="video/mp4,.mp4" className="hidden" onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) uploadVideo(file); }} />
+            <span className="text-[13.5px] font-semibold text-[#7A520C]">Upload MP4</span>
+            <span className="text-xs text-bark-400">{upload || "Drop a file here or click to browse"}</span>
+          </label>
+        </Drawer>
+      ) : null}
     </Shell>
   );
 }

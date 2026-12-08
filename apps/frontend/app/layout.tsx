@@ -1,5 +1,5 @@
 import "./globals.css";
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Be_Vietnam_Pro, Cinzel, JetBrains_Mono } from "next/font/google";
 import Providers from "@/components/providers";
 
@@ -13,6 +13,14 @@ const mono = JetBrains_Mono({ subsets: ["latin"], weight: ["400", "500"], variab
 export const metadata: Metadata = {
   title: "AI Safety & Compliance Monitoring · Trung Nguyên Legend",
   description: "Factory safety monitoring proof of concept",
+};
+
+// cover lets the phone tab bar pad itself past the home indicator; the theme colour matches the espresso top bar.
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+  themeColor: "#17110C",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

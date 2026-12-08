@@ -215,6 +215,10 @@ class IncidentClose(BaseModel):
     ended_at: datetime
 
 
+class IncidentClip(BaseModel):
+    object_key: str
+
+
 class HeartbeatIn(BaseModel):
     status: str
     frames_processed: int = 0
@@ -226,4 +230,3 @@ class HeartbeatIn(BaseModel):
     source_state: str = ""
     tracks: list[dict] = []
     zones: list[dict] = []
-    coffee: list[dict] = []

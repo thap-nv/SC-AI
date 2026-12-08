@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { imageUrl } from "@/lib/api";
 import { STATUS_LABELS } from "@/lib/labels";
 
@@ -18,12 +18,12 @@ export function Badge({ value, tone = "slate" }: { value: string; tone?: string 
   return <span className={`inline-flex rounded px-2 py-0.5 text-xs font-semibold ${TONES[tone] || TONES.slate}`}>{value}</span>;
 }
 
-// Severity: bg/fg for the tag, bar for chart marks, hud for boxes drawn over a camera frame.
+// Severity: bg/fg for the tag, bar for chart marks, hud for boxes drawn over a camera frame (light text sits on it, so it is the darker shade).
 export const SEVERITY: Record<string, { tag: string; bar: string; hud: string }> = {
-  CRITICAL: { tag: "bg-crimson-100 text-crimson-700", bar: "#9E2A1F", hud: "#D2402F" },
-  HIGH: { tag: "bg-[#F6E8CD] text-[#7A4F0B]", bar: "#C99A4A", hud: "#D9A040" },
-  MEDIUM: { tag: "bg-[#EFE6D6] text-[#6B5236]", bar: "#A3927F", hud: "#C9A27A" },
-  LOW: { tag: "bg-[#E5ECEE] text-[#3E5A63]", bar: "#7E979F", hud: "#7E979F" },
+  CRITICAL: { tag: "bg-crimson-100 text-crimson-700", bar: "#9E2A1F", hud: "#9E2A1F" },
+  HIGH: { tag: "bg-[#F6E8CD] text-[#7A4F0B]", bar: "#C99A4A", hud: "#8A5A0E" },
+  MEDIUM: { tag: "bg-[#EFE6D6] text-[#6B5236]", bar: "#A3927F", hud: "#6B5236" },
+  LOW: { tag: "bg-[#E5ECEE] text-[#3E5A63]", bar: "#7E979F", hud: "#3E5A63" },
 };
 
 export function SeverityTag({ severity }: { severity: string }) {
@@ -55,21 +55,22 @@ export function Diamond({ className = "bg-gold-500" }: { className?: string }) {
   return <span className={`inline-block h-1.5 w-1.5 shrink-0 rotate-45 ${className}`} aria-hidden="true" />;
 }
 
-// KPI tile. The dark variant leads a row; the crimson accent marks the critical count.
-export function Kpi({ label, value, unit, hint, dark = false, accent = "gold" }: { label: string; value: React.ReactNode; unit?: string; hint?: string; dark?: boolean; accent?: "gold" | "crimson" }) {
-  const number = dark ? "text-gold-200" : accent === "crimson" ? "text-crimson-700" : "text-bark-900";
+// KPI tile. The dark variant leads a row; the critical variant marks the critical count in crimson.
+// Smaller on a phone, where the tiles sit two to a row.
+export function Kpi({ label, value, unit, hint, dark = false, critical = false, className = "" }: { label: string; value: React.ReactNode; unit?: string; hint?: string; dark?: boolean; critical?: boolean; className?: string }) {
+  const number = dark ? "text-gold-200" : critical ? "text-crimson-700" : "text-bark-900";
   return (
-    <div className={`flex min-h-[138px] flex-col gap-2 p-5 ${dark ? "panel-dark" : "panel"}`}>
+    <div className={`flex min-h-[112px] flex-col gap-2 p-4 md:min-h-[138px] md:p-5 ${dark ? "panel-dark" : "panel"} ${className}`}>
       {dark ? <div className="pointer-events-none absolute -right-8 -top-8 h-28 w-28 rounded-full bg-rays" aria-hidden="true" /> : null}
       <div className="flex items-center gap-2">
-        <Diamond className={dark ? "bg-gold-300" : accent === "crimson" ? "bg-crimson-600" : "bg-gold-500"} />
+        <Diamond className={dark ? "bg-gold-300" : critical ? "bg-crimson-600" : "bg-gold-500"} />
         <span className={`text-[12.5px] font-medium ${dark ? "text-husk-300" : "text-bark-500"}`}>{label}</span>
       </div>
-      <div className={`font-display text-[40px] font-semibold leading-none ${number}`}>
+      <div className={`font-display text-[32px] font-semibold leading-none md:text-[40px] ${number}`}>
         {value}
-        {unit ? <span className={`text-2xl ${dark ? "text-husk-500" : "text-bark-400"}`}>{unit}</span> : null}
+        {unit ? <span className={`text-xl md:text-2xl ${dark ? "text-husk-500" : "text-bark-400"}`}>{unit}</span> : null}
       </div>
-      {hint ? <div className={`text-[12.5px] ${dark ? "text-husk-500" : "text-bark-500"}`}>{hint}</div> : null}
+      {hint ? <div className={`text-xs md:text-[12.5px] ${dark ? "text-husk-500" : "text-bark-500"}`}>{hint}</div> : null}
     </div>
   );
 }
@@ -96,6 +97,7 @@ export function GhostButton(props: ButtonProps) {
   return <button {...props} className={`border border-line-strong bg-surface font-semibold text-bark-800 hover:bg-paper disabled:opacity-50 ${props.className || ""}`} />;
 }
 
+// Crimson, for "Confirm violation": the one action that marks a person as breaking a rule.
 export function DangerButton(props: ButtonProps) {
   return <button {...props} className={`bg-crimson-600 font-semibold text-[#FFF3EE] hover:bg-crimson-800 disabled:opacity-50 ${props.className || ""}`} />;
 }
@@ -124,6 +126,19 @@ export function Switch({ checked, onChange, label, size = "md", tone = "leaf", d
   );
 }
 
+// A checkbox with a label and an optional hint, drawn as a button: a native box would pick up the full-width input style.
+export function Checkbox({ checked, onChange, label, hint }: { checked: boolean; onChange: (next: boolean) => void; label: string; hint?: React.ReactNode }) {
+  return (
+    <button type="button" role="checkbox" aria-checked={checked} onClick={() => onChange(!checked)} className="flex items-start gap-3 rounded-none bg-transparent p-0 text-left font-normal text-bark-800">
+      <span className={`mt-px grid h-[18px] w-[18px] shrink-0 place-items-center rounded border-[1.5px] text-xs font-bold text-surface ${checked ? "border-gold-600 bg-gold-600" : "border-[#C9B99F] bg-surface"}`}>{checked ? "✓" : ""}</span>
+      <span className="flex flex-col gap-[3px]">
+        <span className="text-[13.5px] font-semibold">{label}</span>
+        {hint ? <span className="text-xs leading-normal text-bark-400">{hint}</span> : null}
+      </span>
+    </button>
+  );
+}
+
 export function Segmented<T extends string>({ options, value, onChange, label }: { options: { value: T; label: string }[]; value: T; onChange: (next: T) => void; label: string }) {
   return (
     <div role="radiogroup" aria-label={label} className="flex max-w-full gap-0.5 overflow-x-auto rounded-[9px] bg-well p-[3px]">
@@ -134,12 +149,40 @@ export function Segmented<T extends string>({ options, value, onChange, label }:
           role="radio"
           aria-checked={value === option.value}
           onClick={() => onChange(option.value)}
-          className={`whitespace-nowrap rounded-[7px] px-3.5 py-[7px] text-[13px] font-semibold ${value === option.value ? "bg-surface text-bark-800 shadow-[0_1px_2px_rgba(42,30,21,.14)]" : "text-bark-500 hover:text-bark-800"}`}
+          className={`whitespace-nowrap rounded-[7px] px-2.5 py-[7px] text-[13px] font-semibold sm:px-3.5 ${value === option.value ? "bg-surface text-bark-800 shadow-[0_1px_2px_rgba(42,30,21,.14)]" : "text-bark-500 hover:text-bark-800"}`}
         >
           {option.label}
         </button>
       ))}
     </div>
+  );
+}
+
+// A panel that slides in from the right over the dimmed page, like the incident review drawer. Escape or a click outside closes it.
+export function Drawer({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const closeLatest = useRef(onClose);
+  closeLatest.current = onClose;
+  useEffect(() => {
+    closeRef.current?.focus();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closeLatest.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  return (
+    <>
+      <div className="fixed inset-0 z-20 bg-ink/40" onClick={onClose} aria-hidden="true" />
+      <div role="dialog" aria-modal="true" aria-label={title} className="fixed inset-y-0 right-0 z-[21] flex w-[min(420px,100vw)] flex-col bg-surface shadow-[-20px_0_50px_rgba(23,17,12,.25)] motion-safe:animate-slide-in">
+        <div className="flex items-center gap-2.5 border-b border-line-muted px-[22px] py-[18px]">
+          <Diamond />
+          <h2 className="flex-1 text-base font-semibold">{title}</h2>
+          <button ref={closeRef} onClick={onClose} aria-label="Close" className="grid h-9 w-9 place-items-center border border-line bg-surface p-0 text-lg text-bark-600 hover:bg-paper">×</button>
+        </div>
+        <div className="flex flex-1 flex-col gap-4 overflow-auto px-[22px] py-5">{children}</div>
+      </div>
+    </>
   );
 }
 

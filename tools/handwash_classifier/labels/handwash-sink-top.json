@@ -1,0 +1,19 @@
+{
+  "video": "sample-data/videos/handwash - sink top.mp4",
+  "note": "The site sink camera, looking down on the basin with the arms coming in from the left of the picture (fingers point right, so the crops are turned a quarter clockwise). The worker's copy of VID_20261103_164634.mp4. A quick rinse by a second person, then one full wash. Labelled by eye from turned frames every 0.25-0.5 s, hands read with the washer at the top, their right hand on the left of the picture. The thumbs are hard to tell apart by eye and follow the old model's reading, so they are marked unsure. Changes between steps and hands are left out.",
+  "crop": [0.25, 0.0, 0.76, 1.0],
+  "segments": [
+    [7.0, 11.5, "other"],
+    [18.5, 21.0, "other"],
+    [21.25, 23.5, "palms"],
+    [24.5, 26.0, "backs_right"],
+    [27.0, 28.5, "backs_left"],
+    [29.0, 31.0, "interlaced"],
+    [31.25, 32.75, "fingers"],
+    [33.0, 33.75, "thumbs_right", "unsure"],
+    [34.25, 35.5, "thumbs_left", "unsure"],
+    [35.75, 37.25, "fingertips_left"],
+    [37.5, 39.0, "fingertips_right"],
+    [39.5, 48.5, "other"]
+  ]
+}

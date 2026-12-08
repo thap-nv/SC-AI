@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
-from app.models import Incident, IncidentEvidence, OperatorFeedback
+from app.models import Incident, IncidentEvidence, OperatorFeedback, Rule, Zone
 from app.redis_client import get_redis, publish
 from app.schemas import CameraOut, FeedbackOut, IncidentOut, RuleOut
 from app.storage import put_bytes
@@ -95,6 +95,18 @@ def camera_out(camera, live: dict | None = None) -> CameraOut:
     )
 
 
+def delete_camera_data(db: Session, camera) -> None:
+    """Removes a camera with its zones, rules, incidents, evidence rows and reviews. The caller commits."""
+    incident_ids = [row[0] for row in db.query(Incident.id).filter(Incident.camera_id == camera.id).all()]
+    if incident_ids:
+        db.query(OperatorFeedback).filter(OperatorFeedback.incident_id.in_(incident_ids)).delete(synchronize_session=False)
+        db.query(IncidentEvidence).filter(IncidentEvidence.incident_id.in_(incident_ids)).delete(synchronize_session=False)
+        db.query(Incident).filter(Incident.id.in_(incident_ids)).delete(synchronize_session=False)
+    db.query(Rule).filter(Rule.camera_id == camera.id).delete(synchronize_session=False)
+    db.query(Zone).filter(Zone.camera_id == camera.id).delete(synchronize_session=False)
+    db.delete(camera)
+
+
 def rule_out(rule) -> RuleOut:
     return RuleOut(
         id=rule.id,
@@ -157,8 +169,6 @@ def notify(incident: Incident) -> None:
 
 
 def create_worker_incident(db: Session, body) -> tuple[Incident, str]:
-    from app.models import Rule
-
     rule = db.get(Rule, body.rule_id)
     if rule is None:
         raise HTTPException(status_code=404, detail="Rule not found")
@@ -205,6 +215,22 @@ def close_incident(db: Session, incident_id: str, ended_at: datetime) -> Inciden
         raise HTTPException(status_code=404, detail="Incident not found")
     incident.ended_at = ensure_utc(ended_at)
     incident.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    loaded = _reload(db, incident.id)
+    notify(loaded)
+    return loaded
+
+
+def attach_clip(db: Session, incident_id: str, object_key: str) -> Incident:
+    """The worker's clip of the whole violation, everyone but the one at fault blurred, uploaded once it is over."""
+    incident = _reload(db, incident_id)
+    if incident is None:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    if not object_key.startswith(f"incidents/{incident.id}/"):
+        raise HTTPException(status_code=400, detail="A clip is kept under its incident")
+    incident.clip_uri = object_key
+    incident.updated_at = datetime.now(timezone.utc)
+    db.add(IncidentEvidence(incident_id=incident.id, kind="clip", object_key=object_key))
     db.commit()
     loaded = _reload(db, incident.id)
     notify(loaded)

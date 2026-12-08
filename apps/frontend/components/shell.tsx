@@ -4,17 +4,58 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useApp } from "@/components/providers";
-import { Emblem, LiveDot, Rule } from "@/components/ui";
+import { Emblem, GhostButton, LiveDot, Rule } from "@/components/ui";
 import { API_URL, api, clearSession, getToken, getUser, Incident, User } from "@/lib/api";
 import { emitIncident, useIncidentEvents } from "@/lib/live";
 import { displayFont, eventLabel, formatDate, formatTime } from "@/lib/labels";
 
+// 24 × 24 line icons for the phone tab bar, stroked with currentColor. The sidebar numbers its sections instead.
+const ICONS: Record<string, React.ReactNode> = {
+  overview: (
+    <>
+      <rect x="3" y="3" width="7" height="9" rx="1.5" />
+      <rect x="14" y="3" width="7" height="5" rx="1.5" />
+      <rect x="14" y="12" width="7" height="9" rx="1.5" />
+      <rect x="3" y="16" width="7" height="5" rx="1.5" />
+    </>
+  ),
+  cameras: (
+    <>
+      <rect x="2.5" y="6" width="13" height="12" rx="2" />
+      <path d="M15.5 10.5 21.5 7v10l-6-3.5" />
+    </>
+  ),
+  rules: (
+    <>
+      <path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h9M17 18h3" />
+      <circle cx="15" cy="6" r="2" />
+      <circle cx="9" cy="12" r="2" />
+      <circle cx="15" cy="18" r="2" />
+    </>
+  ),
+  incidents: (
+    <>
+      <path d="M10.3 4.2 2.6 17.5A2 2 0 0 0 4.3 20.5h15.4a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0Z" />
+      <path d="M12 9.5v4M12 17h.01" />
+    </>
+  ),
+  replay: (
+    <>
+      <rect x="2.5" y="5" width="8.5" height="10" rx="1.5" />
+      <rect x="13" y="5" width="8.5" height="10" rx="1.5" />
+      <path d="M3 19.5h18M9 19.5V18M15 19.5V21" />
+    </>
+  ),
+  evaluation: <path d="M3 20.5h18M6.5 17V11M11.5 17V5.5M16.5 17v-8" />,
+};
+
 const LINKS = [
-  { href: "/", label: "Overview", num: "I" },
-  { href: "/cameras", label: "Cameras", num: "II" },
-  { href: "/rules", label: "Rules", num: "III" },
-  { href: "/incidents", label: "Incidents", num: "IV" },
-  { href: "/evaluation", label: "Evaluation", num: "V" },
+  { href: "/", label: "Overview", num: "I", icon: "overview" },
+  { href: "/cameras", label: "Cameras", num: "II", icon: "cameras" },
+  { href: "/rules", label: "Rules", num: "III", icon: "rules" },
+  { href: "/incidents", label: "Incidents", num: "IV", icon: "incidents" },
+  { href: "/replay", label: "Replay", num: "V", icon: "replay" },
+  { href: "/evaluation", label: "Evaluation", num: "VI", icon: "evaluation" },
 ];
 
 function initials(name: string) {
@@ -26,9 +67,17 @@ type ShellProps = {
   children: React.ReactNode;
   actions?: React.ReactNode;
   back?: { href: string; label: string };
+  // Shown under the title on every screen size, in place of the tagline.
+  subtitle?: React.ReactNode;
+  // Work screens (a camera, the incident list) trade the roomy header for a smaller title and tighter spacing,
+  // and use the whole width, so a wide screen has the same margin on both sides instead of a gap on the right.
+  dense?: boolean;
+  // From md up the page is exactly one screen tall: the children share the height left under the header,
+  // so a long list scrolls inside its own panel instead of taking the filters above it off screen.
+  fill?: boolean;
 };
 
-export default function Shell({ title, children, actions, back }: ShellProps) {
+export default function Shell({ title, children, actions, back, subtitle, dense = false, fill = false }: ShellProps) {
   const router = useRouter();
   const path = usePathname();
   const { toast } = useApp();
@@ -88,6 +137,18 @@ export default function Shell({ title, children, actions, back }: ShellProps) {
 
   useIncidentEvents(loadNewCount, 800);
 
+  // The phone account menu closes on navigation and on Escape.
+  const [menu, setMenu] = useState(false);
+  useEffect(() => setMenu(false), [path]);
+  useEffect(() => {
+    if (!menu) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMenu(false);
+    };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [menu]);
+
   if (!user) {
     return (
       <div className="grid min-h-screen place-items-center">
@@ -100,14 +161,47 @@ export default function Shell({ title, children, actions, back }: ShellProps) {
   }
 
   const demo = mode === "DEMO";
+  const modeDetail = `${demo ? "Demonstration labels, not a trained factory model" : "Running the configured detector"}${connected ? "" : " · worker still connecting"}`;
+  const role = user.role.replace("_", " ").toLowerCase();
+  const isActive = (href: string) => (href === "/" ? path === "/" : path.startsWith(href));
+  const badgeFor = (href: string) => (href === "/incidents" && newCount ? newCount : 0);
   const signOut = () => {
     clearSession();
     router.replace("/login");
   };
 
   return (
-    <div className="min-h-screen md:flex">
-      <aside className="relative flex flex-col overflow-hidden bg-ink text-husk-100 md:sticky md:top-0 md:h-screen md:w-[264px] md:flex-none">
+    <div className={`min-h-screen md:flex ${fill ? "md:h-screen" : ""}`}>
+      {/* Phone: one slim espresso bar with the emblem, AI Mode and the account menu; the sections move to the tab bar at the bottom. */}
+      <header className="sticky top-0 z-10 flex h-14 items-center gap-2.5 bg-ink px-4 text-husk-100 md:hidden">
+        <Link href="/" className="flex min-w-0 items-center gap-2.5">
+          <Emblem className="h-8 w-8 shrink-0 text-gold-500" />
+          <span className="truncate text-[14.5px] font-semibold text-husk-50 min-[380px]:text-[15px]">Safety Monitor</span>
+        </Link>
+        <div className="flex-1" />
+        <span title={modeDetail} className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-1 text-[11px] font-bold min-[380px]:px-2.5 min-[380px]:text-[11.5px] ${demo ? "border-amber-400/40 bg-amber-400/10 text-amber-300" : "border-leaf-600/40 bg-leaf-600/15 text-leaf-200"}`}>
+          <LiveDot demo={demo} />
+          AI Mode: {mode}
+          <span className="sr-only">. {modeDetail}</span>
+        </span>
+        <div className="relative shrink-0">
+          <button onClick={() => setMenu((open) => !open)} aria-expanded={menu} aria-haspopup="menu" aria-label={`Account: ${user.full_name}`} className="grid h-9 w-9 place-items-center rounded-full border border-gold-500 bg-transparent p-0 text-xs font-semibold text-gold-300">
+            {initials(user.full_name)}
+          </button>
+          {menu ? (
+            <>
+              <div className="fixed inset-0 z-[11]" onClick={() => setMenu(false)} aria-hidden="true" />
+              <div role="menu" className="absolute right-0 top-full z-[12] mt-2 w-60 rounded-xl border border-line border-t-2 border-t-gold-500 bg-surface p-4 text-bark-800 shadow-[0_14px_40px_rgba(23,17,12,.25)]">
+                <div className="truncate text-sm font-semibold text-bark-900">{user.full_name}</div>
+                <div className="text-xs capitalize text-bark-500">{role}</div>
+                <GhostButton role="menuitem" onClick={signOut} className="mt-3.5 w-full">Sign out</GhostButton>
+              </div>
+            </>
+          ) : null}
+        </div>
+      </header>
+
+      <aside className="sticky top-0 hidden h-screen w-[264px] flex-none flex-col overflow-hidden bg-ink text-husk-100 md:flex">
         <div className="flex items-center gap-3.5 px-[22px] pb-[22px] pt-[26px]">
           <Emblem className="h-[46px] w-[46px] shrink-0 text-gold-500" />
           <div className="flex min-w-0 flex-col gap-[3px]">
@@ -116,11 +210,11 @@ export default function Shell({ title, children, actions, back }: ShellProps) {
           </div>
         </div>
         <div className="mx-[22px] h-px bg-gradient-to-r from-gold-500/60 to-transparent" />
-        <div className="hidden px-[22px] pb-2 pt-[22px] font-display text-[10px] tracking-[0.22em] text-husk-500 md:block">COFFEE FACTORY</div>
-        <nav className="flex gap-0.5 overflow-auto px-3 py-3 md:flex-col md:py-0">
+        <div className="px-[22px] pb-2 pt-[22px] font-display text-[10px] tracking-[0.22em] text-husk-500">COFFEE FACTORY</div>
+        <nav className="flex flex-col gap-0.5 overflow-auto px-3">
           {LINKS.map((link) => {
-            const active = link.href === "/" ? path === "/" : path.startsWith(link.href);
-            const badge = link.href === "/incidents" && newCount ? newCount : 0;
+            const active = isActive(link.href);
+            const badge = badgeFor(link.href);
             return (
               <Link
                 key={link.href}
@@ -128,21 +222,21 @@ export default function Shell({ title, children, actions, back }: ShellProps) {
                 aria-current={active ? "page" : undefined}
                 className={`flex items-center gap-3.5 whitespace-nowrap rounded-lg px-3 py-[11px] transition-colors hover:bg-gold-500/10 hover:text-husk-50 ${active ? "bg-gold-500/15 text-gold-200" : "text-husk-300"}`}
               >
-                <span className={`hidden w-6 font-display text-xs font-semibold md:inline ${active ? "text-gold-300" : "text-husk-700"}`}>{link.num}</span>
+                <span className={`w-6 font-display text-xs font-semibold ${active ? "text-gold-300" : "text-husk-700"}`}>{link.num}</span>
                 <span className="flex-1 text-[14.5px] font-medium">{link.label}</span>
                 {badge ? <span className="min-w-6 rounded-full bg-crimson-600 px-[7px] py-0.5 text-center text-[11px] font-bold text-[#FFF3EE]" aria-label={`${badge} new`}>{badge > 99 ? "99+" : badge}</span> : null}
               </Link>
             );
           })}
         </nav>
-        <div className="relative hidden flex-1 md:block" aria-hidden="true">
+        <div className="relative flex-1" aria-hidden="true">
           <Emblem className="pointer-events-none absolute -bottom-36 -left-28 h-[400px] w-[400px] text-gold-500/[0.16]" />
         </div>
         <div className="relative flex items-center gap-3 border-t border-gold-500/15 bg-ink px-[22px] py-4">
           <div className="grid h-[38px] w-[38px] shrink-0 place-items-center rounded-full border border-gold-500 text-xs font-semibold text-gold-300">{initials(user.full_name)}</div>
           <div className="min-w-0 flex-1">
             <div className="truncate text-[13.5px] font-semibold text-husk-50" title={user.full_name}>{user.full_name}</div>
-            <div className="text-xs capitalize text-husk-500">{user.role.replace("_", " ").toLowerCase()}</div>
+            <div className="text-xs capitalize text-husk-500">{role}</div>
           </div>
           <button onClick={signOut} className="whitespace-nowrap rounded-md border border-gold-500/35 bg-transparent px-2.5 py-1.5 text-xs text-gold-400 hover:bg-gold-500/10">
             Sign out
@@ -150,11 +244,13 @@ export default function Shell({ title, children, actions, back }: ShellProps) {
         </div>
       </aside>
 
-      <main className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-[5] flex flex-wrap items-center gap-4 border-b border-line bg-[#FBF7F0]/90 px-4 py-3 backdrop-blur md:px-9">
-          <div className={`flex items-center gap-2.5 rounded-full border py-1.5 pl-2.5 pr-3 ${demo ? "border-amber-200 bg-amber-50" : "border-leaf-200 bg-leaf-50"}`}>
+      {/* On a phone the bottom padding keeps the last card clear of the tab bar. */}
+      <main className={`flex min-w-0 flex-1 flex-col pb-[calc(64px+env(safe-area-inset-bottom))] md:pb-0 ${fill ? "md:overflow-y-auto" : ""}`}>
+        {/* Always 56px tall: the camera view sizes itself to the screen height left under it. The mode text truncates rather than wrap. */}
+        <header className="sticky top-0 z-[5] hidden h-14 shrink-0 items-center gap-4 border-b border-line bg-cream/90 px-9 backdrop-blur md:flex">
+          <div title={modeDetail} className={`flex min-w-0 items-center gap-2.5 rounded-full border py-1.5 pl-2.5 pr-3 ${demo ? "border-amber-200 bg-amber-50" : "border-leaf-200 bg-leaf-50"}`}>
             <LiveDot demo={demo} />
-            <span className={`text-[13px] ${demo ? "text-amber-950" : "text-leaf-900"}`}>
+            <span className={`truncate text-[13px] ${demo ? "text-amber-950" : "text-leaf-900"}`}>
               <strong className="font-bold">AI Mode: {mode}</strong>
               {demo ? " — demonstration labels, not a trained factory model" : " — running the configured detector"}
               {connected ? "" : " · worker still connecting"}
@@ -162,36 +258,62 @@ export default function Shell({ title, children, actions, back }: ShellProps) {
           </div>
           <div className="flex-1" />
           {now ? (
-            <div className="flex items-center gap-2 font-mono text-[12.5px] text-bark-500" aria-label="Factory time">
-              <span>{formatDate(now)}</span>
-              <span className="text-gold-500">◆</span>
+            <div className="flex shrink-0 items-center gap-2 font-mono text-[12.5px] text-bark-500" aria-label="Factory time">
+              <span className="hidden lg:inline">{formatDate(now)}</span>
+              <span className="hidden text-gold-500 lg:inline" aria-hidden="true">◆</span>
               <span className="font-medium text-bark-800">{formatTime(now)}</span>
               <span>ICT</span>
             </div>
           ) : null}
         </header>
 
-        <div className="flex w-full max-w-[1680px] flex-col gap-6 px-4 pb-12 pt-[30px] md:px-9">
-          <div className="flex flex-wrap items-end gap-4">
-            <div className="flex min-w-[260px] flex-1 flex-col gap-1.5">
-              <div className="flex items-center gap-3">
+        <div className={`flex w-full flex-col gap-5 px-4 pb-8 pt-5 md:px-9 ${dense ? "md:gap-4 md:pb-6 md:pt-5" : "max-w-[1680px] md:gap-6 md:pb-12 md:pt-[30px]"} ${fill ? "md:min-h-0 md:flex-1" : ""}`}>
+          <div className="flex flex-wrap items-end gap-x-4 gap-y-3.5">
+            <div className="flex min-w-0 flex-[1_1_260px] flex-col gap-1.5">
+              {/* On a phone only the back link stays; the eyebrow and tagline repeat what the top bar already says. */}
+              <div className={`items-center gap-3 ${back ? "flex" : "hidden md:flex"}`}>
                 {back ? (
                   <>
                     <Link href={back.href} className="link text-[12.5px]">← {back.label}</Link>
-                    <span className="text-[#D9C7A6]">/</span>
+                    <span className="hidden text-[#D9C7A6] md:inline">/</span>
                   </>
                 ) : null}
-                <div className="font-display text-[11.5px] tracking-[0.24em] text-[#9A7333]">COFFEE FACTORY · SAFETY</div>
+                <div className="hidden font-display text-[11.5px] tracking-[0.24em] text-[#9A7333] md:block">COFFEE FACTORY · SAFETY</div>
               </div>
-              <h1 className={`m-0 text-[34px] font-semibold leading-tight tracking-[0.02em] text-bark-900 ${displayFont(title)}`}>{title}</h1>
-              <p className="text-[14.5px] text-bark-500">AI raises an alert. A person decides what it means.</p>
+              <h1 className={`m-0 text-[26px] font-semibold leading-tight tracking-[0.02em] text-bark-900 ${displayFont(title)} ${dense ? "" : "md:text-[34px]"}`}>{title}</h1>
+              {subtitle ? <div>{subtitle}</div> : dense ? null : <p className="hidden text-[14.5px] text-bark-500 md:block">AI raises an alert. A person decides what it means.</p>}
             </div>
-            {actions ? <div className="flex flex-wrap gap-2.5">{actions}</div> : null}
+            {actions ? <div className="flex w-full gap-2.5 sm:w-auto sm:flex-wrap [&>*]:flex-auto [&>*]:whitespace-nowrap sm:[&>*]:flex-none">{actions}</div> : null}
           </div>
           <Rule className="-mt-2" />
           {children}
         </div>
       </main>
+
+      {/* Phone tab bar: the sections within thumb reach, with the count of new incidents. */}
+      <nav aria-label="Sections" className="fixed inset-x-0 bottom-0 z-10 flex border-t border-gold-500/15 bg-ink pb-[env(safe-area-inset-bottom)] md:hidden">
+        {LINKS.map((link) => {
+          const active = isActive(link.href);
+          const badge = badgeFor(link.href);
+          return (
+            <Link
+              key={link.href}
+              href={link.href}
+              aria-current={active ? "page" : undefined}
+              className={`relative flex min-w-0 flex-1 flex-col items-center gap-1 pb-2 pt-2.5 text-[10.5px] ${active ? "font-semibold text-gold-200" : "font-medium text-husk-300"}`}
+            >
+              {active ? <span className="absolute inset-x-[24%] top-0 h-[3px] rounded-b-full bg-gold-500" aria-hidden="true" /> : null}
+              <span className="relative">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="h-[22px] w-[22px]" aria-hidden="true">
+                  {ICONS[link.icon]}
+                </svg>
+                {badge ? <span className="absolute -right-3.5 -top-1.5 min-w-[18px] rounded-full bg-crimson-600 px-1 text-center text-[10px] font-bold leading-4 text-[#FFF3EE]" aria-label={`${badge} new`}>{badge > 99 ? "99+" : badge}</span> : null}
+              </span>
+              <span className="max-w-full truncate">{link.label}</span>
+            </Link>
+          );
+        })}
+      </nav>
     </div>
   );
 }

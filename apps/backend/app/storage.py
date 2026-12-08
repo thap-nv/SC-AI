@@ -43,3 +43,8 @@ def get_bytes(key: str) -> bytes | None:
     finally:
         response.close()
         response.release_conn()
+
+
+def list_keys(prefix: str) -> list[str]:
+    settings = get_settings()
+    return [item.object_name for item in client().list_objects(settings.minio_bucket, prefix=prefix, recursive=True)]

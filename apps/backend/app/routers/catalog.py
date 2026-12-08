@@ -1,14 +1,17 @@
+import re
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
 from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
 from app.deps import get_current_user, require
-from app.models import Camera, Factory, Incident, IncidentEvidence, OperatorFeedback, Rule, User, Zone, AIModel
+from app.models import Camera, Factory, Incident, Rule, User, Zone, AIModel
 from app.schemas import CameraIn, CameraOut, CameraUpdate, FactoryOut, ModelOut, RuleIn, RuleOut, RuleUpdate, ZoneIn, ZoneOut, ZoneUpdate
-from app.services import camera_out, read_live, rule_out
-from app.storage import get_bytes, put_bytes
+from app.services import camera_out, delete_camera_data, read_live, rule_out
+from app.timeutils import ensure_utc
+from app.storage import get_bytes, list_keys, put_bytes
 from app.validators import CONDITION_TYPES, EVENT_TYPES, SEVERITIES, STREAM_TYPES, ZONE_TYPES, validate_polygon
 
 router = APIRouter(prefix="/api", tags=["configuration"])
@@ -79,11 +82,23 @@ def update_camera(camera_id: str, body: CameraUpdate, db: Session = Depends(get_
         _check(data["stream_type"], STREAM_TYPES, "stream type")
     if "stream_url" in data and data["stream_url"] and "***" in data["stream_url"]:
         data.pop("stream_url")
+    new_source = any(field in data and data[field] != getattr(camera, field) for field in ("stream_type", "stream_url"))
     for field, value in data.items():
         setattr(camera, field, value)
+    if new_source:
+        _unlink_zones(db, camera)
     db.commit()
     db.refresh(camera)
     return camera_out(camera)
+
+
+def _unlink_zones(db: Session, camera: Camera) -> None:
+    """A new video or stream is a new view, and frames from the old source can never match it.
+
+    Zones stop following those frames and stay where they were drawn, instead of pausing for good.
+    """
+    for zone in db.query(Zone).filter(Zone.camera_id == camera.id, Zone.reference_key.isnot(None)).all():
+        zone.reference_key = None
 
 
 @router.delete("/cameras/{camera_id}")
@@ -91,14 +106,7 @@ def delete_camera(camera_id: str, db: Session = Depends(get_db), _: User = Depen
     camera = db.get(Camera, camera_id)
     if camera is None:
         raise HTTPException(status_code=404, detail="Camera not found")
-    incident_ids = [row[0] for row in db.query(Incident.id).filter(Incident.camera_id == camera.id).all()]
-    if incident_ids:
-        db.query(OperatorFeedback).filter(OperatorFeedback.incident_id.in_(incident_ids)).delete(synchronize_session=False)
-        db.query(IncidentEvidence).filter(IncidentEvidence.incident_id.in_(incident_ids)).delete(synchronize_session=False)
-        db.query(Incident).filter(Incident.id.in_(incident_ids)).delete(synchronize_session=False)
-    db.query(Rule).filter(Rule.camera_id == camera.id).delete(synchronize_session=False)
-    db.query(Zone).filter(Zone.camera_id == camera.id).delete(synchronize_session=False)
-    db.delete(camera)
+    delete_camera_data(db, camera)
     db.commit()
     return {"deleted": True}
 
@@ -126,6 +134,7 @@ async def upload_video(
         raise HTTPException(status_code=503, detail="Video storage is unavailable")
     camera.stream_type = "FILE"
     camera.stream_url = key
+    _unlink_zones(db, camera)
     db.commit()
     db.refresh(camera)
     return camera_out(camera)
@@ -160,8 +169,50 @@ def camera_live(camera_id: str, db: Session = Depends(get_db), _: User = Depends
         "source_state": live.get("source_state"),
         "tracks": live.get("tracks") or [],
         "zones": live.get("zones") or [],
-        "coffee": live.get("coffee") or [],
     }
+
+
+# The worker uploads what each camera saw as recordings/{camera_id}/{first frame ms}_{last frame ms}.mp4.
+SEGMENT_NAME = re.compile(r"^(\d{1,15})_(\d{1,15})$")
+
+
+def _segment_times(name: str) -> tuple[int, int] | None:
+    match = SEGMENT_NAME.match(name)
+    return (int(match.group(1)), int(match.group(2))) if match else None
+
+
+@router.get("/cameras/{camera_id}/recordings")
+def camera_recordings(camera_id: str, start: datetime, end: datetime, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    """The recorded segments that overlap start to end, oldest first."""
+    camera = db.get(Camera, camera_id)
+    if camera is None:
+        raise HTTPException(status_code=404, detail="Camera not found")
+    since, until = ensure_utc(start).timestamp() * 1000, ensure_utc(end).timestamp() * 1000
+    try:
+        keys = list_keys(f"recordings/{camera.id}/")
+    except Exception:
+        raise HTTPException(status_code=503, detail="Recording storage is unavailable")
+    segments = []
+    for key in keys:
+        name = key.rsplit("/", 1)[-1].removesuffix(".mp4")
+        times = _segment_times(name)
+        if times and times[1] >= since and times[0] <= until:
+            segments.append({"name": name, "start": _iso_ms(times[0]), "end": _iso_ms(times[1])})
+    return sorted(segments, key=lambda segment: segment["start"])
+
+
+def _iso_ms(ms: int) -> str:
+    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+@router.get("/cameras/{camera_id}/recordings/{name}")
+def camera_recording(camera_id: str, name: str, _: User = Depends(get_current_user)):
+    if _segment_times(name) is None:
+        raise HTTPException(status_code=400, detail="Unknown recording")
+    data = get_bytes(f"recordings/{camera_id}/{name}.mp4")
+    if data is None:
+        raise HTTPException(status_code=404, detail="Recording not found. It may be older than the keep time.")
+    return Response(content=data, media_type="video/mp4", headers={"Cache-Control": "private, max-age=86400"})
 
 
 def _reference_key(camera_id: str, reference_id: str) -> str:
@@ -240,19 +291,21 @@ def update_zone(zone_id: str, body: ZoneUpdate, db: Session = Depends(get_db), _
     """Rename or redraw a zone in place. Its rules and past incidents keep pointing at it.
 
     A new shape belongs to the frame it was drawn on, so it replaces the reference frame,
-    or clears it when none is sent. A reference frame alone locks the current shape to that view.
+    or clears it when none is sent. A reference frame alone locks the current shape to that view,
+    and reference_id sent as null unlinks it: the zone stays where it is drawn and stops following camera moves.
     """
     zone = db.get(Zone, zone_id)
     if zone is None:
         raise HTTPException(status_code=404, detail="Zone not found")
     reference_key = _stored_reference(zone.camera_id, body.reference_id) if body.reference_id else None
+    unlink = "reference_id" in body.model_fields_set and body.reference_id is None
     if body.polygon is not None:
         try:
             zone.polygon = validate_polygon(body.polygon)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         zone.reference_key = reference_key
-    elif reference_key:
+    elif reference_key or unlink:
         zone.reference_key = reference_key
     if body.name is not None:
         zone.name = body.name.strip()

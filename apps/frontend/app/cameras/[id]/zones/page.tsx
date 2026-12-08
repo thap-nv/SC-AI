@@ -3,7 +3,7 @@
 import { useParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import Shell from "@/components/shell";
-import { ErrorText, GhostButton, PrimaryButton } from "@/components/ui";
+import { Checkbox, ErrorText, GhostButton, PrimaryButton } from "@/components/ui";
 import { api, getUser, imageUrl, Zone } from "@/lib/api";
 import { ZONE_LABELS } from "@/lib/labels";
 
@@ -14,9 +14,11 @@ export default function ZonesPage() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [zones, setZones] = useState<Zone[]>([]);
   const [points, setPoints] = useState<number[][]>([]);
-  const [name, setName] = useState("Restricted Zone");
-  const [zoneType, setZoneType] = useState("RESTRICTED_AREA");
+  const [name, setName] = useState("PPE area");
+  const [zoneType, setZoneType] = useState("PPE_ZONE");
   const [editing, setEditing] = useState<Zone | null>(null);
+  // Whether the zone being saved follows camera moves (locked to the frozen frame) or stays where it is drawn.
+  const [follow, setFollow] = useState(true);
   const [referenceId, setReferenceId] = useState<string | null>(null);
   const [image, setImage] = useState<HTMLImageElement | null>(null);
   const [error, setError] = useState("");
@@ -51,11 +53,22 @@ export default function ZonesPage() {
       });
   }, [params.id]);
 
+  // Redraw when the window resizes, since strokes and labels are sized from the canvas's displayed width.
+  const [viewport, setViewport] = useState(0);
+  useEffect(() => {
+    const resize = () => setViewport(window.innerWidth);
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, []);
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const width = 960;
     const height = 540;
+    // The canvas draws at 960 × 540 and is scaled to fit. k grows strokes, corners and labels by the same factor, so they
+    // read at the same size on a phone as on a wide screen.
+    const k = Math.max(1, width / (canvas.clientWidth || width));
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext("2d");
@@ -67,8 +80,8 @@ export default function ZonesPage() {
       ctx.fillStyle = "#221810";
       ctx.fillRect(0, 0, width, height);
       ctx.fillStyle = "#8C7A64";
-      ctx.font = `14px ${fontFamily}`;
-      ctx.fillText("Waiting for a camera frame", 24, 32);
+      ctx.font = `${14 * k}px ${fontFamily}`;
+      ctx.fillText("Waiting for a camera frame", 24 * k, 32 * k);
     }
     const draw = (poly: number[][], color: string, close: boolean, options: { dashed?: boolean; label?: string; labelText?: string } = {}) => {
       if (poly.length === 0) return;
@@ -80,9 +93,9 @@ export default function ZonesPage() {
         else ctx.lineTo(px, py);
       });
       if (close) ctx.closePath();
-      ctx.setLineDash(options.dashed ? [8, 6] : []);
+      ctx.setLineDash(options.dashed ? [8 * k, 6 * k] : []);
       ctx.strokeStyle = color;
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 2 * k;
       ctx.stroke();
       ctx.setLineDash([]);
       if (close && !options.dashed) {
@@ -93,28 +106,28 @@ export default function ZonesPage() {
         poly.forEach(([x, y]) => {
           ctx.fillStyle = color;
           ctx.beginPath();
-          ctx.arc(x * width, y * height, 4, 0, Math.PI * 2);
+          ctx.arc(x * width, y * height, 4 * k, 0, Math.PI * 2);
           ctx.fill();
         });
       }
       if (options.label) {
         const [x, y] = poly[0];
-        ctx.font = `600 13px ${fontFamily}`;
+        ctx.font = `600 ${13 * k}px ${fontFamily}`;
         const textWidth = ctx.measureText(options.label).width;
-        const top = Math.max(0, y * height - 24);
+        const top = Math.max(0, y * height - 24 * k);
         ctx.fillStyle = color;
-        ctx.fillRect(x * width, top, textWidth + 10, 20);
+        ctx.fillRect(x * width, top, textWidth + 10 * k, 20 * k);
         ctx.fillStyle = options.labelText || "#ffffff";
-        ctx.fillText(options.label, x * width + 5, top + 14);
+        ctx.fillText(options.label, x * width + 5 * k, top + 14 * k);
       }
     };
-    // Saved zones wear brand gold (ink label for contrast); the shape being drawn is blue so it never reads as saved.
+    // Saved zones wear the brand gold (espresso label, white would not read); the shape being drawn is blue so it never reads as saved.
     zones.forEach((zone) => {
       if (zone.id === editing?.id) draw(zone.polygon, "#A3927F", true, { dashed: true, label: `${zone.name} (current)` });
       else draw(zone.polygon, "#E3BE74", true, { label: zone.name, labelText: "#1E150E" });
     });
     draw(points, "#2b7fc4", points.length > 2);
-  }, [image, zones, points, editing]);
+  }, [image, zones, points, editing, viewport]);
 
   function addPoint(event: React.MouseEvent<HTMLCanvasElement>) {
     if (!admin) return;
@@ -129,20 +142,23 @@ export default function ZonesPage() {
     setEditing(zone);
     setName(zone.name);
     setZoneType(zone.zone_type);
+    setFollow(Boolean(zone.reference_key));
     setPoints([]);
   }
 
   function stopRedraw() {
     setEditing(null);
-    setName("Restricted Zone");
-    setZoneType("RESTRICTED_AREA");
+    setName("PPE area");
+    setZoneType("PPE_ZONE");
+    setFollow(true);
     setPoints([]);
   }
 
   async function save() {
     setError("");
     try {
-      const reference = referenceId ? { reference_id: referenceId } : {};
+      // A new shape sent without a reference frame is saved unlinked.
+      const reference = referenceId && follow ? { reference_id: referenceId } : {};
       if (editing) {
         await api(`/api/zones/${editing.id}`, { method: "PATCH", body: JSON.stringify({ name, polygon: points, ...reference }) });
         stopRedraw();
@@ -156,13 +172,14 @@ export default function ZonesPage() {
     }
   }
 
-  async function lockToView(zone: Zone) {
+  // Lock a zone's current shape to the frame on screen, or pass null to unlink it so it stays where it is drawn.
+  async function setView(zone: Zone, reference: string | null) {
     setError("");
     try {
-      await api(`/api/zones/${zone.id}`, { method: "PATCH", body: JSON.stringify({ reference_id: referenceId }) });
+      await api(`/api/zones/${zone.id}`, { method: "PATCH", body: JSON.stringify({ reference_id: reference }) });
       loadZones();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not lock the zone to this view");
+      setError(err instanceof Error ? err.message : reference ? "Could not lock the zone to this view" : "Could not unlink the zone");
     }
   }
 
@@ -188,18 +205,36 @@ export default function ZonesPage() {
                   {TYPES.map((type) => <option key={type} value={type}>{ZONE_LABELS[type]}</option>)}
                 </select>
               </label>
-              {zoneType === "GREEN_COFFEE_LINE" || zoneType === "ROASTED_COFFEE_LINE" || zoneType === "COFFEE_COUNT_LINE" ? (
-                <p className="text-xs text-bark-500">Draw the belt. Each bean is counted once when it crosses the horizontal middle, moving down the frame. Green and roasted belts also grade defects. The count belt only totals quantity.</p>
+              {zoneType === "PPE_ZONE" ? (
+                <p className="text-xs text-bark-500">Draw the floor where PPE is required. A person counts as inside where their feet are. Add the helmet, protective clothing and mask rules for this zone on the Rules page.</p>
+              ) : null}
+              {zoneType === "RESTRICTED_AREA" ? (
+                <p className="text-xs text-bark-500">Draw the ground of the restricted area. People count as inside where their feet are, vehicles where their wheels are. Add the no-people and no-vehicles rules on the Rules page.</p>
+              ) : null}
+              {zoneType === "HANDWASH_STATION" ? (
+                <p className="text-xs text-bark-500">Draw around the sink, seen from a camera above it, where hands are washed. A wash starts when hands show up inside. Add the WHO hand-washing rule on the Rules page. On a door camera that also sees the sink, draw the floor in front of it instead, with no rule: only people who stood there take a wash. With several taps, draw one zone per tap on both cameras and give each pair the same name ("Tap 2" on both), so each person takes the wash at the tap they stood at.</p>
+              ) : null}
+              {zoneType === "DOOR" ? (
+                <p className="text-xs text-bark-500">Draw the floor in the doorway, on a camera at the doors past the sink. A person goes through when their feet stay inside. Draw every door people may take here, then on the Rules page add the right-door and full-wash rules to the door to use after washing.</p>
               ) : null}
               <div className="text-xs text-bark-500">
-                {points.length} points. Click the corners in order around the area. Any number of corners works.
+                {points.length} points. Click or tap the corners in order around the area. Any number of corners works.
                 {editing ? " The dashed outline is the current shape. Its rules and past incidents stay linked." : ""}
               </div>
-              <div className="text-xs text-bark-500">
-                {referenceId
-                  ? "Zones saved here remember this frame. If the camera moves a little they follow it; if the view changes too much they pause."
-                  : "No camera frame to remember yet. Zones saved now stay where they are drawn even if the camera moves."}
-              </div>
+              {referenceId ? (
+                <Checkbox
+                  checked={follow}
+                  onChange={setFollow}
+                  label="Follow camera moves"
+                  hint={
+                    follow
+                      ? "The zone remembers this frame. If the camera moves a little it follows; if the view changes too much it pauses."
+                      : "The zone stays exactly where it is drawn, even if the camera moves, and is always checked. Suits a fixed camera, or a video that changes scene."
+                  }
+                />
+              ) : (
+                <div className="text-xs text-bark-500">No camera frame to remember yet. Zones saved now stay where they are drawn even if the camera moves.</div>
+              )}
               <div className="flex gap-2">
                 <GhostButton type="button" onClick={() => setPoints((current) => current.slice(0, -1))}>Undo</GhostButton>
                 <GhostButton type="button" onClick={() => setPoints([])}>Clear</GhostButton>
@@ -224,7 +259,10 @@ export default function ZonesPage() {
                     <span className="flex flex-wrap justify-end gap-x-3">
                       <button className="link p-0 text-xs" onClick={() => startRedraw(zone)}>Redraw</button>
                       {referenceId ? (
-                        <button className="link p-0 text-xs" title="Use when the zone already matches this frame. Zones locked together form one view." onClick={() => lockToView(zone)}>Lock to this view</button>
+                        <button className="link p-0 text-xs" title="Use when the zone already matches this frame. Zones locked together form one view." onClick={() => setView(zone, referenceId)}>Lock to this view</button>
+                      ) : null}
+                      {zone.reference_key ? (
+                        <button className="link p-0 text-xs" title="Keep the zone where it is drawn. It stops following camera moves and never pauses." onClick={() => setView(zone, null)}>Unlink</button>
                       ) : null}
                       <button className="p-0 text-xs font-semibold text-crimson-700 hover:text-crimson-800" onClick={() => api(`/api/zones/${zone.id}`, { method: "DELETE" }).then(() => { if (zone.id === editing?.id) stopRedraw(); loadZones(); })}>Delete</button>
                     </span>
