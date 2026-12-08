@@ -214,3 +214,31 @@ Pass `--test labels/<clip>.json` with a clip left out of `--train` to see how it
 Invoke-WebRequest -Uri https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/palm_detection_mediapipe/palm_detection_mediapipe_2023feb.onnx -OutFile models/hand_palm.onnx
 Invoke-WebRequest -Uri https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/handpose_estimation_mediapipe/handpose_estimation_mediapipe_2023feb.onnx -OutFile models/hand_pose.onnx
 ```
+
+## License plates
+
+`plate.onnx` and `plate_ocr.onnx` are both needed in REAL mode on a camera with a gate rule, and are loaded only by such a camera. Neither is trained here. Without them no plate is read: each vehicle in the gate lane waits for the guard, who types the plate, and the worker logs a warning.
+
+- `plate.onnx`, the plate detector: `yolo-v9-t-512-license-plates-end2end.onnx` from https://github.com/ankandrew/open-image-models. SHA256 `746fdd358ec110418775d7c9d8d07910d48b1a21471f92bf4421f6510d6daade`.
+  - Input 1x3x512x512 RGB, 0..1, letterboxed with grey 114. The worker gives it the area round the gate zone, not the whole frame, so the plate is big enough.
+  - Output: one row per plate, seven columns `batch, x1, y1, x2, y2, class, score`, in model pixels, overlaps already removed.
+- `plate_ocr.onnx`, the plate reader: `cct_s_v2_global.onnx` from the fast-plate-ocr project, https://github.com/ankandrew/cnn-ocr-lp. SHA256 `384bbbd2cea3ef54761d3df70822ef3a349ee1a112aeafddbe0e3ba06bc6e47b`.
+  - Input 1x64x128x3 RGB uint8, the plate box resized without keeping its shape. Output `plate`: 10 places of 37 chances, for `0-9`, `A-Z` and the filler `_`. The second output, `region`, is not used.
+  - Vietnam is among its countries. The author reports 97.3% of whole plates right on their own Vietnamese test set; it has not been measured on a site camera.
+- License: both repos say MIT. The detector is a YOLOv9, whose original code and weights are GPL-3.0. Check this before shipping a product.
+
+Checked in the worker image (onnxruntime 1.20.1) on plates drawn for the test, not on photos: 60 plates a row, four of them the demo plates, put at a slight angle on a plain truck front, with blur, noise and changing light, in a 960x720 area.
+
+| Plate | Width in the 960 px area | Found | Read right, of 60 | With O/0 and the like put right by place |
+|---|---|---|---|---|
+| Two lines | 160, 110 and 80 px | 60/60 each | 60 each | 60 each |
+| One line | 160 px | 60/60 | 58 | 60 |
+| One line | 110 px | 49/60 | 49 | 49 |
+| One line | 80 px | 7/60 | 7 | 7 |
+
+Flat on, the four demo plates read right in both forms, but for `60C-678.90` on one line, read `6OC67890`. The reader does mix up O and 0, so the worker corrects them by their place in the plate. A one-line plate is only a fifth as high as it is wide, and the detector loses it when small: draw the gate zone close round where trucks stop, so the plate is at least a sixth of the zone's width. Together they take about 50 ms a read on 2 threads, five times a second.
+
+```powershell
+Invoke-WebRequest -Uri https://github.com/ankandrew/open-image-models/releases/download/assets/yolo-v9-t-512-license-plates-end2end.onnx -OutFile models/plate.onnx
+Invoke-WebRequest -Uri https://github.com/ankandrew/cnn-ocr-lp/releases/download/arg-plates/cct_s_v2_global.onnx -OutFile models/plate_ocr.onnx
+```
