@@ -19,8 +19,8 @@ const TEMPLATES: Template[] = [
   { label: "Forklift lane", event_type: "PEDESTRIAN_IN_FORKLIFT_ZONE", condition_type: "PERSON_INSIDE", severity: "CRITICAL", min_duration_s: 1 },
   { label: "WHO 6-step hand washing", event_type: "HANDWASH_INCOMPLETE", condition_type: "HANDWASH_STEPS_MISSING", severity: "MEDIUM", min_duration_s: 1.5 },
   { label: "Registered vehicles only", event_type: "VEHICLE_NOT_REGISTERED", condition_type: "PLATE_NOT_ALLOWED", severity: "HIGH", min_duration_s: 3, cooldown_s: 120 },
-  { label: "Roots and soil under a limit", event_type: "CANE_IMPURITY_HIGH", condition_type: "CANE_IMPURITY_RATE", severity: "MEDIUM", min_duration_s: 2, limit_pct: 5 },
-  { label: "Leaves and tops under a limit", event_type: "CANE_NONSUGAR_HIGH", condition_type: "CANE_NONSUGAR_RATE", severity: "MEDIUM", min_duration_s: 2, limit_pct: 15 },
+  { label: "Roots and soil under a limit", event_type: "CANE_IMPURITY_HIGH", condition_type: "CANE_IMPURITY_RATE", severity: "MEDIUM", min_duration_s: 2, limit_pct: 2 },
+  { label: "Leaves and tops under a limit", event_type: "CANE_NONSUGAR_HIGH", condition_type: "CANE_NONSUGAR_RATE", severity: "MEDIUM", min_duration_s: 2, limit_pct: 7 },
   { label: "No stones or metal in the cane", event_type: "CANE_FOREIGN_OBJECT", condition_type: "CANE_FOREIGN_OBJECT", severity: "CRITICAL", min_duration_s: 0.4, cooldown_s: 10, grace_ms: 300 },
 ];
 
@@ -112,7 +112,7 @@ export default function RulesPage() {
     setName(next.label);
     setSeconds(next.min_duration_s);
     setCooldown(next.cooldown_s ?? 30);
-    setLimit(next.limit_pct ?? 5);
+    setLimit(next.limit_pct ?? 2);
   }
 
   function stopEdit() {

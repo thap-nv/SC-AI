@@ -183,7 +183,8 @@ def scripted_truck(zone: dict, now: float, hold_inside: bool) -> dict | None:
     }
 
 
-# The feeder table runs clean for 15 s, carries a stone and a piece of metal in the next 15, then 13 s of trash.
+# The feeder table runs clean for 15 s, carries a stone and a piece of metal in the next 15, then trash for the last 15.
+# The trash stops coming in time to be off the table when the clean cane starts again.
 CANE_PERIOD_S = 45.0
 CANE_CROSS_S = 5.0
 
@@ -194,7 +195,7 @@ def _cane_script() -> list[tuple[str, float, float, float, float]]:
     script = [("belt", start, dice.uniform(0.1, 0.9), 0.16, 0.03) for start in range(0, 45, 2)]
     script += [("leaf", start, dice.uniform(0.1, 0.9), 0.10, 0.02) for start in (2, 7, 12, 19, 26)]
     second = 30.0
-    while second < 43.0:
+    while second < 39.5:
         script.append(("leaf", second, dice.uniform(0.05, 0.95), 0.34, 0.06))
         script.append(("top", second + 0.1, dice.uniform(0.05, 0.95), 0.10, 0.07))
         script.append(("soil", second + 0.2, dice.uniform(0.05, 0.95), 0.14, 0.06))

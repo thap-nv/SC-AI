@@ -38,8 +38,8 @@ CONDITION_TYPES = {
     "CANE_FOREIGN_OBJECT",
 }
 # The conditions with a limit, the highest share of the surface they allow, and what it is until somebody sets it.
-# Placeholders for the demo: each mill sets its own.
-RATE_LIMITS = {"CANE_IMPURITY_RATE": 0.05, "CANE_NONSUGAR_RATE": 0.15}
+# Placeholders for the demo, low enough for the trash on the demo clip (3.8% and 13.9% at most): each mill sets its own.
+RATE_LIMITS = {"CANE_IMPURITY_RATE": 0.02, "CANE_NONSUGAR_RATE": 0.07}
 SEVERITIES = {"LOW", "MEDIUM", "HIGH", "CRITICAL"}
 STREAM_TYPES = {"RTSP", "FILE"}
 STATUSES = {"NEW", "CONFIRMED", "FALSE_POSITIVE", "RESOLVED"}

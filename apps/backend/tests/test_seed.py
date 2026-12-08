@@ -169,8 +169,8 @@ def test_the_cane_camera_has_two_limits_and_a_quick_rule_for_stones_and_metal():
     assert (camera.ai_fps, camera.zones[0].zone_type) == (5, "CANE_TABLE")
     rules = {rule.condition_type: (rule.event_type, rule.severity, rule.min_duration_ms, rule.cooldown_ms, rule.extensions) for rule in camera.rules}
     assert rules == {
-        "CANE_IMPURITY_RATE": ("CANE_IMPURITY_HIGH", "MEDIUM", 2000, 30000, {"max_rate": 0.05}),
-        "CANE_NONSUGAR_RATE": ("CANE_NONSUGAR_HIGH", "MEDIUM", 2000, 30000, {"max_rate": 0.15}),
+        "CANE_IMPURITY_RATE": ("CANE_IMPURITY_HIGH", "MEDIUM", 2000, 30000, {"max_rate": 0.02}),
+        "CANE_NONSUGAR_RATE": ("CANE_NONSUGAR_HIGH", "MEDIUM", 2000, 30000, {"max_rate": 0.07}),
         "CANE_FOREIGN_OBJECT": ("CANE_FOREIGN_OBJECT", "CRITICAL", 400, 10000, {}),
     }
     db.close()

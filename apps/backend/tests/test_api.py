@@ -316,7 +316,7 @@ def test_only_the_rate_rules_have_a_limit_and_a_change_reaches_the_worker(monkey
         rules = {item["condition_type"]: item for item in api.get("/api/rules", headers=headers).json()}
         rate, mask = rules["CANE_IMPURITY_RATE"], rules["MASK_MISSING"]
         url = f"/api/rules/{rate['id']}"
-        assert rate["extensions"] == {"max_rate": 0.05}
+        assert rate["extensions"] == {"max_rate": 0.02}
         assert api.patch(url, headers=headers, json={"extensions": {"max_rate": 0.08}}).json()["extensions"] == {"max_rate": 0.08}
         # A change of something else keeps the limit.
         assert api.patch(url, headers=headers, json={"name": "Roots and soil"}).json()["extensions"] == {"max_rate": 0.08}
@@ -329,10 +329,10 @@ def test_only_the_rate_rules_have_a_limit_and_a_change_reaches_the_worker(monkey
         assert next(rule for rule in table["rules"] if rule["id"] == rate["id"])["extensions"] == {"max_rate": 0.08}
         new = {"zone_id": rate["zone_id"], "name": "Leaves", "event_type": "CANE_NONSUGAR_HIGH", "condition_type": "CANE_NONSUGAR_RATE", "min_duration_ms": 2000, "cooldown_ms": 30000, "severity": "MEDIUM"}
         created = api.post("/api/rules", headers=headers, json=new).json()
-        assert created["extensions"] == {"max_rate": 0.15}
+        assert created["extensions"] == {"max_rate": 0.07}
         assert api.post("/api/rules", headers=headers, json={**new, "extensions": {"limit": 0.1}}).status_code == 400
         assert api.delete(f"/api/rules/{created['id']}", headers=headers).status_code == 200
-        assert api.patch(url, headers=headers, json={"extensions": {"max_rate": 0.05}}).status_code == 200
+        assert api.patch(url, headers=headers, json={"extensions": {"max_rate": 0.02}}).status_code == 200
         stored = {}
         monkeypatch.setattr("app.routers.internal.write_live", lambda camera_id, payload: stored.__setitem__(camera_id, payload))
         monkeypatch.setattr("app.routers.catalog.read_live", lambda camera_id: stored.get(camera_id))

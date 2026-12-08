@@ -31,8 +31,8 @@ def _rule(rule_id, event_type, condition, severity, duration_ms, cooldown_ms, gr
 
 
 RULES = [
-    _rule("impurity", "CANE_IMPURITY_HIGH", "CANE_IMPURITY_RATE", "MEDIUM", 2000, 30000, 1000, {"max_rate": 0.05}),
-    _rule("nonsugar", "CANE_NONSUGAR_HIGH", "CANE_NONSUGAR_RATE", "MEDIUM", 2000, 30000, 1000, {"max_rate": 0.15}),
+    _rule("impurity", "CANE_IMPURITY_HIGH", "CANE_IMPURITY_RATE", "MEDIUM", 2000, 30000, 1000, {"max_rate": 0.02}),
+    _rule("nonsugar", "CANE_NONSUGAR_HIGH", "CANE_NONSUGAR_RATE", "MEDIUM", 2000, 30000, 1000, {"max_rate": 0.07}),
     _rule("foreign", "CANE_FOREIGN_OBJECT", "CANE_FOREIGN_OBJECT", "CRITICAL", 400, 10000, 300, {}),
 ]
 CAMERA = {
@@ -213,10 +213,10 @@ def _events(loop):
 
 def test_a_share_over_its_limit_alerts_once_and_closes_when_it_is_back_down(monkeypatch):
     loop, clock = _fake(monkeypatch)
-    loop.cane_segmenter.map = _map(soil=0.04, leaf=0.1)
+    loop.cane_segmenter.map = _map(soil=0.01, leaf=0.05)
     _run(loop, clock, 8)
     assert _events(loop) == []
-    loop.cane_segmenter.map = _map(soil=0.2, leaf=0.1)
+    loop.cane_segmenter.map = _map(soil=0.2, leaf=0.05)
     _run(loop, clock, 8)
     assert _events(loop) == ["CANE_IMPURITY_HIGH"]
     assert (loop.api.opened[0]["model_name"], loop.api.opened[0]["track_id"]) == ("cane-segmenter", "line-table")
